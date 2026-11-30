@@ -37,7 +37,30 @@ assert.equal(scenarioOf(5, 0), "D");
 // B: real 85153 shape: discount line, shipping is QuickBooks's shipping field with no tax code, surplus tax 0.91 = tax on shipping
 { const q: QDoc = { kind: "sale", id: "q85153", syncToken: "0", docNumber: "Woo Order#85153", total: 108.47, tax: 7.24, inDeposit: false, customer: "X", raw: {}, lines: [line("Gas Money", 47.49), line("Orange", 47.49), { kind: "discount", itemId: "", name: "Discount", qty: 0, rate: 0, amount: 4.74, taxCode: "" }, { kind: "item", itemId: "SHIPPING_ITEM_ID", name: "Shipping", qty: 1, rate: 10.99, amount: 10.99, taxCode: "" }] };
   const v = reconcile(row("85153", 107.56, 6.33), q);
-  assert.equal(v.status, "Needs fix"); assert.deepEqual(v.plan.tax, { mode: "set", total: 6.33 }); }
+  assert.equal(v.status, "Pending review"); assert.equal(v.plan.tax, undefined); }
+
+// Intuit's receipt editor can add the normal shipping tax separately from the saved override.
+{
+  const q = doc("11", [line("Product", 96.47)], 6.44);
+  q.lines.push({ ...line("Shipping", 10.99, ""), itemId: "SHIPPING_ITEM_ID" });
+  q.raw = { TxnTaxDetail: { TaxReviewStatus: "AST_TAX_OVERRIDE", TaxLine: [
+    { Amount: 5.74, TaxLineDetail: { NetAmountTaxable: 89.98, TaxPercent: 6 } },
+    { Amount: 0.70, TaxLineDetail: { NetAmountTaxable: 10.99, TaxPercent: 6 } },
+  ] } };
+  const candidate = { ...row("11", 102.25, 5.78), lineAmount: 102.91 };
+  const review = reconcile(candidate, q);
+  assert.equal(review.status, "Pending review");
+  assert.equal(review.totalDiff, 0);
+  assert.equal(verified(review), false);
+  assert.deepEqual(review.plan, {});
+  assert.match(review.blockers[0], /shipping tax separately/);
+  q.raw.TxnTaxDetail.TaxReviewStatus = "AST_CALCULATED";
+  assert.equal(reconcile(candidate, q).status, "Matched");
+  assert.equal(reconcile({ ...candidate, lineAmount: 103 }, q).status, "Pending review");
+  q.raw.TxnTaxDetail.TaxReviewStatus = "AST_TAX_OVERRIDE";
+  q.lines[1].taxCode = "NON";
+  assert.equal(reconcile(candidate, q).status, "Matched");
+}
 
 // B: QBO tax higher but shipping does not explain it -> plain set (override)
 { const q = doc("3", [line("Product", 60)], 5.94); const v = reconcile(row("3", 65.01, 5.01), q);

@@ -41,7 +41,7 @@ function addSheet(wb: ExcelJS.Workbook, name: string, rows: OutRow[], when: "bef
       v.type === "refund" ? f.fileTax ?? "" : "", f.total ?? "", f.targetTax ?? "",
     ]);
     [6, 10, 11, 12, 13, 14, 15, 16, 17].forEach((c) => (row.getCell(c).numFmt = c >= 14 ? "#,##0.00" : NUM));
-    const off = f.total == null || Math.abs(f.total - f.target) > 0.005 || f.targetTax == null || (f.qbTax != null && Math.abs(f.targetTax - f.qbTax) > 0.005);
+    const off = v.status === "Pending review" || f.total == null || Math.abs(f.total - f.target) > 0.005 || f.targetTax == null || (f.qbTax != null && Math.abs(f.targetTax - f.qbTax) > 0.005);
     if (off) row.eachCell((c) => (c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE7E7" } }));
   });
 }
