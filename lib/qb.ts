@@ -248,7 +248,7 @@ export async function findRefundAdjustmentItem(): Promise<{ id: string; name: st
   return { id: String(item.Id), name: String(item.Name) };
 }
 
-export type FixStep = { kind: "total" | "lines" | "override"; tax: number };
+export type FixStep = { kind: "total" | "lines" | "override" | "remove"; tax: number };
 type Adjustment = { id: string; name: string; amount: number };
 const receiptLines = (doc: QDoc): any[] => (doc.raw.Line || []).filter((l: any) => l.DetailType !== "SubTotalLineDetail");
 const totalTaxDetail = (doc: QDoc, tax: number) => {
@@ -263,9 +263,9 @@ async function saveReceipt(doc: QDoc, fields: Record<string, unknown>): Promise<
 }
 
 /** Compare the amounts and codes on the original economic lines, ignoring QBO-generated subtotals and ordering. */
-export function sameReceiptLines(a: QDoc, b: QDoc): boolean {
+export function sameReceiptLines(a: QDoc, b: QDoc, compareTaxCodes = true): boolean {
   const signatures = (doc: QDoc) => doc.lines.filter((line) => line.kind !== "subtotal").map((line) =>
-    JSON.stringify([line.kind, line.itemId, round2(line.amount), line.qty, line.rate, line.taxCode])).sort();
+    JSON.stringify([line.kind, line.itemId, round2(line.amount), line.qty, line.rate, compareTaxCodes ? line.taxCode : null])).sort();
   return JSON.stringify(signatures(a)) === JSON.stringify(signatures(b));
 }
 
@@ -274,7 +274,9 @@ export function applyTaxStep(doc: QDoc, baseline: QDoc, step: FixStep, adjustmen
   // The settlement tax is the full tax, including any shipping tax.
   const taxOverride = { ShippingTaxIncludedInTotalTax: true, TxnTaxDetail: td };
   if (step.kind === "total" && !adjustment && sameReceiptLines(doc, baseline)) return saveReceipt(doc, taxOverride);
-  const lines = receiptLines(baseline);
+  const lines = receiptLines(baseline).map((line) => step.kind === "remove" && line.SalesItemLineDetail
+    ? { ...line, SalesItemLineDetail: { ...line.SalesItemLineDetail, TaxCodeRef: { value: "NON" } } }
+    : line);
   if (adjustment) {
     // Rebuild from the starting receipt so every attempt targets the same total.
     // Reuse a line ID if a previous attempt already appended the adjustment.

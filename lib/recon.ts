@@ -1,5 +1,5 @@
 // The comparison logic. Pure functions: no network, so it can be tested with plain numbers.
-// The settlement file is the reference: its amount and its tax (column "Order Total Tax Amount") are what QuickBooks must show.
+// Workbook Line Amount is the receipt target. Raw settlement rows use their settlement amount and tax.
 // Refund principal can also be corrected using the company’s designated adjustment item.
 import type { QDoc } from "./qb";
 import type { Row } from "./settlement";
@@ -12,14 +12,14 @@ export type Issue = { field: string; file: string; qbo: string; diff: number; no
 export type TaxPlan = { mode: "set"; total: number } | { mode: "remove" };
 export type RefundItem = { id: string; name: string };
 export type Plan = { adjustment?: RefundItem & { amount: number }; tax?: TaxPlan; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number } };
-export type Status = "Matched" | "Needs fix" | "Pending review" | "Line amount differs" | "Not found";
+export type Status = "Matched" | "Needs fix" | "Pending review" | "Not found";
 export type Scenario = "A" | "B" | "C" | "D" | "-";
 
 export type Verdict = {
   order: string; type: "sale" | "refund"; customer: string; date?: string; depositNo?: string; receivedFrom?: string; qboCustomer?: string; link?: string; docNumber?: string; taxToEnter?: number; status: Status; scenario: Scenario;
   receiptId?: string; checkedAt?: string; lineAmount?: number; lineDiff?: number;
   settle: number; fileTax: number | null; qboTotal: number; qboTax: number;
-  taxDiff: number | null; totalDiff: number; inDeposit: boolean;
+  targetTax?: number; taxDiff: number | null; totalDiff: number; inDeposit: boolean;
   issues: Issue[]; plan: Plan; blockers: string[]; notes: string[];
 };
 
@@ -47,10 +47,38 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
   }
   v.qboCustomer = q.customer; // the customer name QuickBooks holds; the output file's "Received From" uses it
   v.qboTotal = q.total; v.qboTax = q.tax; v.inDeposit = q.inDeposit; v.docNumber = q.docNumber;
-  v.totalDiff = difference(v.settle, q.total);
+  const target = row.lineAmount ?? v.settle;
+  v.totalDiff = difference(target, q.total);
   v.receiptId = q.id;
   if (row.lineAmount !== undefined) v.lineDiff = difference(row.lineAmount, q.total);
   if (q.inDeposit) v.notes.push("In deposit");
+
+  if (row.reviewReason) {
+    v.blockers.push(row.reviewReason);
+    return v;
+  }
+
+  if (row.lineAmount !== undefined) {
+    const subtotal = difference(q.total, q.tax);
+    const targetTax = difference(target, subtotal);
+    if (targetTax < 0) {
+      v.blockers.push(`The target ${target.toFixed(2)} is below the QuickBooks pre-tax amount ${subtotal.toFixed(2)}. Removing all tax would still leave a difference.`);
+      return v;
+    }
+    v.targetTax = targetTax;
+    v.taxDiff = difference(targetTax, q.tax);
+    v.scenario = scenarioOf(targetTax, q.tax);
+    if (v.totalDiff === 0 && v.taxDiff === 0) {
+      v.status = "Matched";
+      return v;
+    }
+    v.plan.tax = targetTax === 0 ? { mode: "remove" } : { mode: "set", total: targetTax };
+    v.plan.preview = { taxFrom: q.tax, taxTo: targetTax, totalFrom: q.total, totalTo: target };
+    v.issues.push({ field: "Tax", file: targetTax.toFixed(2), qbo: q.tax.toFixed(2), diff: v.taxDiff,
+      note: targetTax === 0 ? "Remove tax to match Line Amount." : "Override tax to match Line Amount.", auto: true });
+    v.status = "Needs fix";
+    return v;
+  }
 
   // A zero from the legacy workbook can confirm a match. It cannot authorize a write.
   if (row.type === "refund" && v.fileTax === null && row.legacyRefundZeroTax &&
@@ -62,12 +90,9 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
     return v;
   }
   const fileTax = v.fileTax;
+  v.targetTax = fileTax;
   v.taxDiff = difference(fileTax, q.tax);
   v.scenario = scenarioOf(fileTax, q.tax);
-  if (row.reviewReason) {
-    v.blockers.push(row.reviewReason);
-    return v;
-  }
   if (v.taxDiff === 0 && v.totalDiff === 0) {
     v.status = "Matched";
     return v;

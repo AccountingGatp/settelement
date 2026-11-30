@@ -10,13 +10,13 @@ export const POST = handler(async (req: Request) => {
   assertWritable();
   const row = parseRow(await req.json());
   const { verdict: before, doc } = await checkRow(row);
-  if (before.status !== "Needs fix" || !doc || before.fileTax === null) {
+  if (before.status !== "Needs fix" || !doc || before.targetTax == null) {
     return { before, after: before, verified: false, applied: false, message: `Current QuickBooks status is “${before.status}”.` };
   }
 
   const original = doc;
   const link = qbLink(row.type, original.id);
-  const tax = before.fileTax;
+  const tax = before.targetTax;
   const adjustment = before.plan.adjustment;
   const steps: FixStep[] = [];
   if (process.env.TAX_OVERRIDE_API !== "no") {
@@ -26,6 +26,8 @@ export const POST = handler(async (req: Request) => {
   } else if (adjustment && !before.plan.tax) {
     steps.push({ kind: "lines", tax });
   }
+
+  if (tax === 0 && before.plan.tax) steps.push({ kind: "remove", tax });
 
   const tried: string[] = [];
   let observed = original;
@@ -62,9 +64,10 @@ export const POST = handler(async (req: Request) => {
       current = await applyTaxStep(current, original, step, adjustment);
       await readCurrent();
       const after = view(observed);
-      if (verified(after) && (adjustment
+      if (verified(after) && sameMoney(observed.tax, tax) && (adjustment
         ? sameMoney(adjustmentTotal(observed) - adjustmentTotal(original), adjustment.amount)
-        : sameReceiptLines(observed, original))) {
+        : sameReceiptLines(observed, original, step.kind !== "remove") &&
+          (step.kind !== "remove" || observed.lines.every((line) => line.kind !== "item" || line.taxCode === "NON")))) {
         return { before, after, verified: true, applied: true, link, message: "Tax and total saved and verified." };
       }
       if (tax > 0 && after.taxDiff === after.totalDiff && Math.abs(after.totalDiff) === 0.01) roundingDifference = after.totalDiff;
