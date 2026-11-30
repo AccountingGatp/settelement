@@ -51,12 +51,11 @@ function parseOutputSheet(data: Record<string, unknown>[]): Settlement {
     const type: "sale" | "refund" = /refund|credit/.test(t) || /refund/i.test(link) ? "refund" : "sale";
     const lineAmount = taxAmount(d["Line Amount"]);
     const fileAmount = taxAmount(d["File Amount"]);
-    if (fileAmount === null && lineAmount === null) {
-      problems.push(`Order ${order} has no usable amount in File Amount or Line Amount.`);
+    if (fileAmount === null) {
+      problems.push(`Order ${order} has no usable File Amount.`);
       continue;
     }
-    const amount = fileAmount ?? lineAmount!;
-    const reviewReason = "Line Amount" in d && lineAmount === null ? "The workbook has no usable Line Amount for this receipt." : undefined;
+    const amount = fileAmount;
     const k = `${type}:${link}:${Math.abs(amount)}:${d["Deposit No"]}:${d["Date"]}`;
     if (seen.has(k)) { problems.push(`Order ${order} appears more than once with the same ${type} amount (${amount.toFixed(2)}). Check the file.`); continue; }
     seen.add(k);
@@ -66,7 +65,7 @@ function parseOutputSheet(data: Record<string, unknown>[]): Settlement {
       (/^\s*(?:-|\(|\$-)/.test(String(legacyRefundTax ?? "")) ? taxAmount(legacyRefundTax) : null);
     const legacyRefundZeroTax = type === "refund" && refundTax === null &&
       (legacyRefundTax === 0 || /^\s*0(?:\.0+)?\s*$/.test(String(legacyRefundTax ?? "")));
-    rows.push({ order, type, legacyRefundZeroTax, lineAmount: lineAmount ?? undefined, reviewReason, amount: type === "refund" ? -amount : amount, fileTax: type === "refund" ? refundTax : taxAmount(d["Order Total Tax Amount"]), docNumber: link, fileFreight: 0, txnId: String(d["Deposit No"] || ""), customer: String(d["Received From"] || "").replace(/\s*\(.*\)\s*$/, ""),
+    rows.push({ order, type, legacyRefundZeroTax, lineAmount: lineAmount ?? undefined, amount: type === "refund" ? -amount : amount, fileTax: type === "refund" ? refundTax : taxAmount(d["Order Total Tax Amount"]), docNumber: link, fileFreight: 0, txnId: String(d["Deposit No"] || ""), customer: String(d["Received From"] || "").replace(/\s*\(.*\)\s*$/, ""),
       date: String(d["Date"] || ""), depositNo: String(d["Deposit No"] || ""), receivedFrom: String(d["Received From"] || "") });
   }
   flagRepeatedOrders(rows);
