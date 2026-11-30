@@ -41,30 +41,32 @@ assert.equal(scenarioOf(5, 0), "D");
 
 // Intuit's receipt editor can add the normal shipping tax separately from the saved override.
 {
-  const q = doc("11", [line("Product", 96.47)], 6.44);
+  const q = doc("11", [line("Product", 96.47)], 7.10);
   q.lines.push({ ...line("Shipping", 10.99, ""), itemId: "SHIPPING_ITEM_ID" });
   q.raw = { TxnTaxDetail: { TaxReviewStatus: "AST_TAX_OVERRIDE", TaxLine: [
-    { Amount: 5.74, TaxLineDetail: { NetAmountTaxable: 89.98, TaxPercent: 6 } },
+    { Amount: 6.40, TaxLineDetail: { NetAmountTaxable: 89.98, TaxPercent: 6 } },
     { Amount: 0.70, TaxLineDetail: { NetAmountTaxable: 10.99, TaxPercent: 6 } },
   ] } };
-  const candidate = { ...row("11", 102.25, 5.78), lineAmount: 102.91 };
+  const candidate = { ...row("11", 102.91, 6.44), lineAmount: 103.57 };
   const review = reconcile(candidate, q);
   assert.equal(review.status, "Needs fix");
-  assert.equal(review.totalDiff, 0);
+  assert.equal(review.totalDiff, -0.66);
   assert.equal(verified(review), false);
   assert.equal(review.plan.shippingTax, 0.66);
   assert.match(review.issues[0].note, /5.78.*0.66/);
   q.raw.TxnTaxDetail.TaxLine[0].Amount = 5.78;
   q.raw.TxnTaxDetail.TaxLine[1].Amount = 0.66;
+  q.total = 102.91;
+  q.tax = 6.44;
   const corrected = reconcile(candidate, q);
   assert.equal(verified(corrected), true);
   assert.equal(corrected.shippingTaxVerified, 0.66);
   q.raw.TxnTaxDetail.TaxReviewStatus = "AST_CALCULATED";
-  assert.equal(reconcile(candidate, q).status, "Matched");
-  assert.equal(reconcile({ ...candidate, lineAmount: 103 }, q).plan.shippingTax, 0.66);
+  assert.equal(reconcile(candidate, q).plan.refreshWorkbook, true);
+  assert.equal(reconcile({ ...candidate, lineAmount: 103 }, q).plan.tax, undefined);
   q.raw.TxnTaxDetail.TaxReviewStatus = "AST_TAX_OVERRIDE";
   q.lines[1].taxCode = "NON";
-  assert.equal(reconcile(candidate, q).status, "Matched");
+  assert.equal(reconcile({ ...candidate, lineAmount: 102.91 }, q).status, "Matched");
 }
 
 // B: QBO tax higher but shipping does not explain it -> plain set (override)
@@ -151,14 +153,21 @@ XLSX.utils.book_append_sheet(lineSource, XLSX.utils.aoa_to_sheet([
 const [lineMismatch, missingTarget] = parseSettlement(XLSX.write(lineSource, { bookType: "xlsx", type: "array" })).rows;
 const live = doc("200", [line("Product", 55)], 5);
 assert.equal(lineMismatch.amount, 60);
-assert.equal(reconcile(lineMismatch, live).totalDiff, 1.25);
-assert.deepEqual(reconcile(lineMismatch, live).plan.tax, { mode: "set", total: 6.25 });
+assert.equal(reconcile(lineMismatch, live).totalDiff, 0);
+assert.equal(reconcile(lineMismatch, live).plan.tax, undefined);
+assert.equal(reconcile(lineMismatch, live).plan.refreshWorkbook, true);
+assert.equal(reconcile(lineMismatch, live).status, "Needs fix");
 assert.equal(reconcile(lineMismatch, live).lineDiff, 1.25);
 assert.equal(reconcile(missingTarget, live).status, "Matched");
-assert.deepEqual(reconcile({ ...lineMismatch, lineAmount: 55 }, live).plan.tax, { mode: "remove" });
-assert.equal(reconcile({ ...lineMismatch, lineAmount: 54.99 }, live).status, "Pending review");
-assert.equal(reconcile(lineMismatch, doc("200", [line("Product", 55)], 6.25)).status, "Matched");
-assert.equal(reconcile({ ...lineMismatch, amount: -61, lineAmount: 60, type: "refund" }, live).status, "Matched");
+const staleTax = doc("200", [line("Product", 55)], 6.25);
+assert.deepEqual(reconcile(lineMismatch, staleTax).plan.tax, { mode: "set", total: 5 });
+const noTaxExpected = { ...lineMismatch, amount: 55, fileTax: 0 };
+assert.deepEqual(reconcile(noTaxExpected, live).plan.tax, { mode: "remove" });
+const unexplained = reconcile({ ...lineMismatch, amount: 54.99, lineAmount: 54.99 }, live);
+assert.equal(unexplained.status, "Needs fix");
+assert.equal(unexplained.plan.tax, undefined);
+assert.equal(reconcile({ ...lineMismatch, fileTax: null }, live).plan.tax, undefined);
+
 
 
 const csv = [
@@ -214,14 +223,15 @@ assert.match(explainFailure(null, { taxStillWrong: true }), /did not take/);
   const nonmatching = reconcile(lineMismatch, live);
   const saved = (await buildOutput([nonmatching])).buffer;
   const [reuploaded] = parseSettlement(Uint8Array.from(saved).buffer).rows;
-  assert.equal(reuploaded.lineAmount, 61.25);
+  assert.equal(reuploaded.lineAmount, 60);
   assert.equal(XLSX.read(saved, { type: "buffer" }).Sheets.main.P2.v, 60);
-  assert.equal(reconcile(reuploaded, live).status, "Needs fix");
+  assert.equal(reconcile(reuploaded, live).status, "Matched");
+  assert.equal(XLSX.read(saved, { type: "buffer" }).Sheets.Changes.I2.v, 61.25);
   console.log("logic + output workbook tests passed");
 
   const f = process.env.OUT_0908;
   if (f && fs.existsSync(f)) {
-    const s = parseSettlement(fs.readFileSync(f).buffer.slice(0) as ArrayBuffer);
+    const s = parseSettlement(Uint8Array.from(fs.readFileSync(f)).buffer);
     assert.ok(s.rows.length > 0); assert.ok(s.rows.some((r) => (r.fileTax ?? 0) > 0));
     console.log(`parsed ${s.rows.length} rows from ${f}`);
   } else console.log("(skipped parser test: set OUT_0908)");

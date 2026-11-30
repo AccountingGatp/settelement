@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { parseSettlement, type Row } from "@/lib/settlement";
+import type { Settlement, Row } from "@/lib/settlement";
 
 import type { Verdict } from "@/lib/recon";
 
@@ -37,6 +37,23 @@ async function pool<T>(items: T[], n: number, fn: (x: T) => Promise<void>, stop:
   await Promise.all(Array.from({ length: n }, async () => { while (i < items.length && !stop()) { const x = items[i++]; await fn(x); } }));
 }
 
+async function readWorkbook(file: File): Promise<Settlement> {
+  const data = await file.arrayBuffer();
+  const worker = new Worker(new URL("./settlement-worker.ts", import.meta.url));
+  try {
+    return await new Promise<Settlement>((resolve, reject) => {
+      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.settlement);
+      worker.onerror = () => reject(new Error("Could not read the workbook."));
+      worker.postMessage(data, [data]);
+    });
+  } finally {
+    worker.terminate();
+  }
+}
+
+const canApplyFix = (result?: Result) =>
+  result?.status === "Needs fix" && !result.final && !!(result.plan.tax || result.plan.adjustment);
+
 export default function Home() {
   const [st, setSt] = useState<St | null>(null);
   const [err, setErr] = useState("");
@@ -64,7 +81,7 @@ export default function Home() {
       // The file is read here in the browser (the output workbooks are over 5 MB, more than the server accepts);
       // only the small list of rows goes to the server.
       if (!/\.(xlsx|xls|csv)$/i.test(f.name)) throw new Error("Please choose an .xlsx or .csv file.");
-      const settlement = parseSettlement(await f.arrayBuffer());
+      const settlement = await readWorkbook(f);
       const r = await fetch("/api/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settlement }) });
       const j = await r.json().catch(() => ({ error: `Server error ${r.status}` }));
       if (!r.ok || j.error) throw new Error(j.error || "Could not read the file.");
@@ -152,7 +169,7 @@ export default function Home() {
 
   async function fixAll() {
     if (!read) return;
-    const todo = read.rows.filter((r) => res[key(r)]?.status === "Needs fix" && !res[key(r)]?.final);
+    const todo = read.rows.filter((r) => canApplyFix(res[key(r)]));
     if (!todo.length) return;
     if (!confirm(`Apply the planned fix to ${todo.length} receipt(s) in QuickBooks?\n\nEach one is re-checked, saved and verified.`)) return;
     cancel.current = false; setErr(""); setTab(null); let done = 0;
@@ -189,7 +206,7 @@ export default function Home() {
         try {
           const fresh = (await post("/api/check", { row: withPrefix(row) })) as Verdict;
           const sameReceipt = !!fresh.receiptId && fresh.receiptId === previous?.receiptId;
-          const stillCorrected = sameReceipt && fresh.status === "Matched" &&
+          const stillCorrected = sameReceipt && (fresh.status === "Matched" || fresh.plan.refreshWorkbook) &&
             previous?.final === "Corrected, verified";
           latest[k] = {
             ...fresh, before: previous?.before ?? (previous?.checkedAt ? previous : undefined),
@@ -227,7 +244,9 @@ export default function Home() {
     for (const entry of list) if (entry.v) byTab[tabFor(entry.v)].push(entry);
     return byTab;
   }, [list]);
-  const needFix = groups["Fixes needed"]?.length ?? 0;
+  const needFix = groups["Fixes needed"].length;
+  const automaticFixes = groups["Fixes needed"].filter(({ v }) => canApplyFix(v)).length;
+  const workbookUpdates = groups["Fixes needed"].filter(({ v }) => v?.plan.refreshWorkbook).length;
   const failed = groups.Failed?.length ?? 0;
   const review = groups["Review needed"]?.length ?? 0;
   const checked = Object.keys(res).length;
@@ -241,7 +260,7 @@ export default function Home() {
 
   const renderTable = (items: { row: Row; v?: Result }[], showActions = true) => (
               <div className="table-scroll"><table>
-                <thead><tr><th>Order</th><th>Type</th><th>Status</th><th className="num">File amount</th><th className="num">Line Amount target</th><th className="num">QBO total</th><th className="num">File tax</th><th className="num">Target tax</th><th className="num">QBO tax</th><th className="num">Tax diff</th><th className="num">Total diff</th><th className="num">Line diff</th><th>Details</th>{showActions && <th>Actions</th>}</tr></thead>
+                <thead><tr><th>Order</th><th>Type</th><th>Status</th><th className="num">File amount</th><th className="num">Uploaded Line Amount</th><th className="num">QBO total</th><th className="num">File tax</th><th className="num">Target tax</th><th className="num">QBO tax</th><th className="num">Tax diff</th><th className="num">Settlement diff</th><th className="num">Line diff</th><th>Details</th>{showActions && <th>Actions</th>}</tr></thead>
                 <tbody>
                   {items.map(({ row, v }) => v ? (
                     <Fragment2 key={key(row)} open={open === key(row)} columns={showActions ? 14 : 13}
@@ -259,9 +278,9 @@ export default function Home() {
                               onClick={() => setOpen(open === key(row) ? null : key(row))}>{open === key(row) ? "Hide details" : "View details"}</button>}
                         </td>
                         {showActions && <td className="nowrap">
-                          {v.status === "Needs fix" && !v.final && <><button className="btn small" disabled={!canFix || !!progress || fixing} onClick={(e) => { e.stopPropagation(); fixSingle(row); }}>Fix</button> <button className="btn small ghost" disabled={!!progress || fixing} onClick={(e) => { e.stopPropagation(); skipOne(row, true); }}>Skip</button></>}
+                          {canApplyFix(v) && <><button className="btn small" disabled={!canFix || !!progress || fixing} onClick={(e) => { e.stopPropagation(); fixSingle(row); }}>Fix</button> <button className="btn small ghost" disabled={!!progress || fixing} onClick={(e) => { e.stopPropagation(); skipOne(row, true); }}>Skip</button></>}
                           {v.final === "Skipped" && <button className="btn small ghost" disabled={!!progress || fixing} onClick={(e) => { e.stopPropagation(); skipOne(row, false); }}>Undo skip</button>}
-                          {(tabFor(v) === "Failed" || (tabFor(v) === "Review needed" && v.final !== "Skipped")) && <button className="btn small" disabled={!!progress || fixing} onClick={(e) => { e.stopPropagation(); recheckOne(row); }}>Check again</button>}
+                          {(tabFor(v) === "Failed" || (tabFor(v) === "Fixes needed" && !canApplyFix(v) && !v.plan.refreshWorkbook) || (tabFor(v) === "Review needed" && v.final !== "Skipped")) && <button className="btn small" disabled={!!progress || fixing} onClick={(e) => { e.stopPropagation(); recheckOne(row); }}>Check again</button>}
 
                         </td>}
                       </>}
@@ -325,7 +344,7 @@ export default function Home() {
         <section className="card reconciliation-results">
           <div className="section-heading">
             <h2>Check against QuickBooks</h2>
-            {needFix > 0 && <button className="btn" disabled={!canFix || working} onClick={fixAll}>Fix all ({needFix})</button>}
+            {automaticFixes > 0 && <button className="btn" disabled={!canFix || working} onClick={fixAll}>Fix all ({automaticFixes})</button>}
           </div>
           <nav aria-label="Reconciliation results" className="result-tabs">
             {tabs.map((name) => <button key={name} aria-current={activeTab === name ? "page" : undefined} disabled={working} onClick={() => { setTab(name); setOpen(null); }}>
@@ -335,6 +354,10 @@ export default function Home() {
           {progress && <div className="run-progress">
             <div role="progressbar" aria-label={progress.label} aria-valuenow={progress.done} aria-valuemax={progress.total} className="bar"><i style={{ width: `${(progress.done / progress.total) * 100}%` }} /></div>
             <div className="section-heading"><p className="small muted">{progress.label} · {progress.done} of {progress.total}</p><button className="link" onClick={() => { cancel.current = true; }}>Stop after current receipt</button></div>
+          </div>}
+          {activeTab === "Fixes needed" && workbookUpdates > 0 && <div className="section-heading">
+            <p>{workbookUpdates} {workbookUpdates === 1 ? "receipt needs" : "receipts need"} a workbook refresh only.</p>
+            <button className="btn ghost small" disabled={working} onClick={() => setTab("Download")}>Go to Download</button>
           </div>}
           {activeTab === "Download" ? (
             <div className="download-panel">
@@ -375,6 +398,8 @@ function summary(v: Result) {
   if (v.final === "Failed" || v.error) return v.error || v.message || "QuickBooks could not complete this receipt.";
   if (v.status === "Pending review" || v.status === "Not found") return v.blockers[0] || v.error || "";
   if (v.plan.adjustment) return `Adjust the pre-tax refund by ${money(v.plan.adjustment.amount)} using ${v.plan.adjustment.name}.`;
+  if (v.plan.refreshWorkbook) return "QuickBooks matches the File Amount and tax. Refresh Line Amount in the Excel export.";
+  if (v.blockers.length) return v.blockers[0];
   if (v.plan.shippingTax !== undefined) return v.issues.find((issue) => issue.field === "Tax")?.note || "";
   if (!v.plan.tax) return "";
   const pv = v.plan.preview, d = pv ? pv.taxTo - pv.taxFrom : 0;

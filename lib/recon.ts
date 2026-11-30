@@ -1,5 +1,5 @@
 // The comparison logic. Pure functions: no network, so it can be tested with plain numbers.
-// Workbook Line Amount is the receipt target. Raw settlement rows use their settlement amount and tax.
+// Compare the uploaded line to the live receipt. Settlement amount and file tax support write decisions.
 // Refund principal can also be corrected using the company’s designated adjustment item.
 import type { QDoc } from "./qb";
 import type { Row } from "./settlement";
@@ -11,7 +11,7 @@ const difference = (a: number, b: number) => (cents(a) - cents(b)) / 100;
 export type Issue = { field: string; file: string; qbo: string; diff: number; note: string; auto: boolean };
 export type TaxPlan = { mode: "set"; total: number } | { mode: "remove" };
 export type RefundItem = { id: string; name: string };
-export type Plan = { shippingTax?: number; adjustment?: RefundItem & { amount: number }; tax?: TaxPlan; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number } };
+export type Plan = { refreshWorkbook?: boolean; shippingTax?: number; adjustment?: RefundItem & { amount: number }; tax?: TaxPlan; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number } };
 export type Status = "Matched" | "Needs fix" | "Pending review" | "Not found";
 export type Scenario = "A" | "B" | "C" | "D" | "-";
 
@@ -96,7 +96,7 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
   }
   v.qboCustomer = q.customer; // the customer name QuickBooks holds; the output file's "Received From" uses it
   v.qboTotal = q.total; v.qboTax = q.tax; v.inDeposit = q.inDeposit; v.docNumber = q.docNumber;
-  const target = row.lineAmount ?? v.settle;
+  const target = v.settle;
   v.totalDiff = difference(target, q.total);
   v.receiptId = q.id;
   if (row.lineAmount !== undefined) v.lineDiff = difference(row.lineAmount, q.total);
@@ -107,28 +107,8 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
     return v;
   }
 
-  if (row.lineAmount !== undefined) {
-    const subtotal = difference(q.total, q.tax);
-    const targetTax = difference(target, subtotal);
-    if (targetTax < 0) {
-      v.blockers.push(`The target ${target.toFixed(2)} is below the QuickBooks pre-tax amount ${subtotal.toFixed(2)}. Removing all tax would still leave a difference.`);
-      return v;
-    }
-    v.targetTax = targetTax;
-    v.taxDiff = difference(targetTax, q.tax);
-    v.scenario = scenarioOf(targetTax, q.tax);
-    if (planShippingTax(v, q, target, targetTax)) return v;
-    if (v.totalDiff === 0 && v.taxDiff === 0) {
-      v.status = "Matched";
-      return v;
-    }
-    v.plan.tax = targetTax === 0 ? { mode: "remove" } : { mode: "set", total: targetTax };
-    v.plan.preview = { taxFrom: q.tax, taxTo: targetTax, totalFrom: q.total, totalTo: target };
-    v.issues.push({ field: "Tax", file: targetTax.toFixed(2), qbo: q.tax.toFixed(2), diff: v.taxDiff,
-      note: targetTax === 0 ? "Remove tax to match Line Amount." : "Override tax to match Line Amount.", auto: true });
-    v.status = "Needs fix";
-    return v;
-  }
+  // A stale line is always visible, including when the live receipt already matches the settlement.
+  if (v.lineDiff) v.status = "Needs fix";
 
   // A zero from the legacy workbook can confirm a match. It cannot authorize a write.
   if (row.type === "refund" && v.fileTax === null && row.legacyRefundZeroTax &&
@@ -136,14 +116,24 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
     v.fileTax = 0;
   }
   if (v.fileTax === null) {
-    v.blockers.push("The file does not identify the refunded tax. Use a settlement export with refund tax or supply Refund Tax Amount in the workbook.");
+    v.blockers.push(row.type === "refund"
+      ? "The file does not identify the refunded tax. Use a settlement export with refund tax or supply Refund Tax Amount in the workbook."
+      : "The file does not identify the sales tax. Supply Order Total Tax Amount before applying an automatic fix.");
     return v;
   }
   const fileTax = v.fileTax;
   v.targetTax = fileTax;
   v.taxDiff = difference(fileTax, q.tax);
   v.scenario = scenarioOf(fileTax, q.tax);
-  if (planShippingTax(v, q, target, fileTax)) return v;
+  if (v.taxDiff === 0 && v.totalDiff === 0) {
+    const shipping = shippingTax(q, fileTax, true);
+    if (shipping && "expected" in shipping && shipping.matches) v.shippingTaxVerified = shipping.expected;
+  }
+  if (v.taxDiff === 0 && v.totalDiff === 0 && v.lineDiff) {
+    v.plan.refreshWorkbook = true;
+    v.notes.push("QuickBooks matches the File Amount and tax. Download Excel to refresh the workbook's Line Amount.");
+    return v;
+  }
   if (v.taxDiff === 0 && v.totalDiff === 0) {
     v.status = "Matched";
     return v;
@@ -164,6 +154,7 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
     v.plan.adjustment = { ...refundItem, amount: principalDiff };
   }
 
+  if (v.taxDiff !== 0 && !v.plan.adjustment && planShippingTax(v, q, target, fileTax)) return v;
   if (v.taxDiff !== 0) {
     v.plan.tax = v.scenario === "A" ? { mode: "remove" } : { mode: "set", total: fileTax };
     const note = "Set total tax directly to the file's tax.";
@@ -176,5 +167,5 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
 
 /** After a fix is saved and re-read: did QuickBooks end up matching the file? */
 export function verified(after: Verdict): boolean {
-  return after.status === "Matched" && after.taxDiff === 0 && after.totalDiff === 0;
+  return (after.status === "Matched" || after.plan.refreshWorkbook === true) && after.taxDiff === 0 && after.totalDiff === 0;
 }
