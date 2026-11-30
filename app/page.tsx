@@ -375,6 +375,7 @@ function summary(v: Result) {
   if (v.final === "Failed" || v.error) return v.error || v.message || "QuickBooks could not complete this receipt.";
   if (v.status === "Pending review" || v.status === "Not found") return v.blockers[0] || v.error || "";
   if (v.plan.adjustment) return `Adjust the pre-tax refund by ${money(v.plan.adjustment.amount)} using ${v.plan.adjustment.name}.`;
+  if (v.plan.shippingTax !== undefined) return v.issues.find((issue) => issue.field === "Tax")?.note || "";
   if (!v.plan.tax) return "";
   const pv = v.plan.preview, d = pv ? pv.taxTo - pv.taxFrom : 0;
   const amt = pv ? ` Tax ${money(pv.taxFrom)} → ${money(pv.taxTo)} (${d >= 0 ? "+" : "−"}${money(Math.abs(d))}); total ${money(pv.totalFrom)} → ${money(pv.totalTo)}.` : "";

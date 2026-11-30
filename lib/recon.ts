@@ -11,7 +11,7 @@ const difference = (a: number, b: number) => (cents(a) - cents(b)) / 100;
 export type Issue = { field: string; file: string; qbo: string; diff: number; note: string; auto: boolean };
 export type TaxPlan = { mode: "set"; total: number } | { mode: "remove" };
 export type RefundItem = { id: string; name: string };
-export type Plan = { adjustment?: RefundItem & { amount: number }; tax?: TaxPlan; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number } };
+export type Plan = { shippingTax?: number; adjustment?: RefundItem & { amount: number }; tax?: TaxPlan; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number } };
 export type Status = "Matched" | "Needs fix" | "Pending review" | "Not found";
 export type Scenario = "A" | "B" | "C" | "D" | "-";
 
@@ -19,7 +19,7 @@ export type Verdict = {
   order: string; type: "sale" | "refund"; customer: string; date?: string; depositNo?: string; receivedFrom?: string; qboCustomer?: string; link?: string; docNumber?: string; taxToEnter?: number; status: Status; scenario: Scenario;
   receiptId?: string; checkedAt?: string; lineAmount?: number; lineDiff?: number;
   settle: number; fileTax: number | null; qboTotal: number; qboTax: number;
-  targetTax?: number; taxDiff: number | null; totalDiff: number; inDeposit: boolean;
+  targetTax?: number; shippingTaxVerified?: number; taxDiff: number | null; totalDiff: number; inDeposit: boolean;
   issues: Issue[]; plan: Plan; blockers: string[]; notes: string[];
 };
 
@@ -37,27 +37,52 @@ export function scenarioOf(fileTax: number, qboTax: number): Scenario {
   return "B";
 }
 
-/** QuickBooks can add shipping tax separately in the receipt editor after an AST override. */
-function shippingTaxNeedsReview(q: QDoc, targetTax: number, changingReceipt: boolean): boolean {
-  const shipping = q.lines.find((line) => line.itemId === "SHIPPING_ITEM_ID" && line.amount > 0 && line.taxCode !== "NON");
-  if (!shipping || (targetTax === 0 && q.tax === 0)) return false;
+type TaxLine = { Amount?: number; TaxLineDetail?: { NetAmountTaxable?: number; TaxPercent?: number; TaxRateRef?: { value?: string } } };
 
+/** Use the rates on QuickBooks's separate shipping tax lines to recover the unadjusted shipping tax. */
+function shippingTax(q: QDoc, tax: number, changingReceipt: boolean) {
+  const shipping = q.lines.filter((line) => line.itemId === "SHIPPING_ITEM_ID" && line.amount > 0 && line.taxCode !== "NON");
+  if (!shipping.length || (tax === 0 && q.tax === 0)) return;
   const detail = q.raw.TxnTaxDetail;
-  if (!changingReceipt && detail?.TaxReviewStatus !== "AST_TAX_OVERRIDE") return false;
-  if (shipping.taxCode === "TAX" || !Array.isArray(detail?.TaxLine) || detail.TaxLine.length === 0) return true;
-  // A jurisdiction line based on the shipping charge can appear separately in the editor.
-  return detail.TaxLine.some((line: {
-    Amount?: number; TaxLineDetail?: { NetAmountTaxable?: number; TaxPercent?: number };
-  }) => {
+  if (!changingReceipt && detail?.TaxReviewStatus !== "AST_TAX_OVERRIDE") return;
+
+  const lines: TaxLine[] = Array.isArray(detail?.TaxLine) ? detail.TaxLine : [];
+  const shipLines = shipping.length === 1 ? lines.filter((line) => {
     const base = line.TaxLineDetail?.NetAmountTaxable;
-    return typeof base === "number" && sameMoney(base, shipping.amount) &&
-      (Number(line.Amount) > 0 || Number(line.TaxLineDetail?.TaxPercent) > 0);
-  });
+    return typeof base === "number" && sameMoney(base, shipping[0].amount);
+  }) : [];
+  if (!shipLines.length && lines.length && shipping.every((line) => line.taxCode !== "TAX")) return;
+  if (!shipLines.length || shipLines.length === lines.length ||
+      !shipLines.every((line) => typeof line.TaxLineDetail?.TaxPercent === "number" &&
+        Number.isFinite(line.TaxLineDetail.TaxPercent) && line.TaxLineDetail.TaxPercent >= 0)) return { unresolved: true } as const;
+
+  const expected = shipLines.reduce((sum, line) => sum + cents(shipping[0].amount * (line.TaxLineDetail!.TaxPercent! / 100)), 0) / 100;
+  if (!expected) return;
+  const actual = shipLines.reduce((sum, line) => sum + cents(Number(line.Amount ?? 0)), 0) / 100;
+  const taxTotal = lines.reduce((sum, line) => sum + cents(Number(line.Amount ?? 0)), 0) / 100;
+  return { expected, matches: sameMoney(actual, expected) && sameMoney(taxTotal, q.tax) };
 }
 
-function flagShippingTax(v: Verdict, q: QDoc, total: number, tax: number): boolean {
-  if (!shippingTaxNeedsReview(q, tax, v.totalDiff !== 0 || v.taxDiff !== 0)) return false;
-  v.blockers.push(`Check the receipt in QuickBooks. Its editor can add shipping tax separately. Confirm the displayed total is ${total.toFixed(2)} with ${tax.toFixed(2)} combined tax before treating this receipt as reconciled.`);
+function planShippingTax(v: Verdict, q: QDoc, total: number, tax: number): boolean {
+  const changingReceipt = v.totalDiff !== 0 || v.taxDiff !== 0;
+  const shipping = shippingTax(q, tax, changingReceipt);
+  if (!shipping) return false;
+  if ("unresolved" in shipping || shipping.expected > tax) {
+    v.blockers.push(`QuickBooks cannot separate and preserve the shipping tax for this target. Check the receipt total of ${total.toFixed(2)} before applying an override.`);
+    return true;
+  }
+  if (!changingReceipt && shipping.matches) {
+    v.shippingTaxVerified = shipping.expected;
+    return false;
+  }
+
+  v.plan.shippingTax = shipping.expected;
+  v.plan.tax = { mode: "set", total: tax };
+  v.plan.preview = { taxFrom: q.tax, taxTo: tax, totalFrom: q.total, totalTo: total };
+  const productTax = difference(tax, shipping.expected);
+  v.issues.push({ field: "Tax", file: tax.toFixed(2), qbo: q.tax.toFixed(2), diff: v.taxDiff ?? 0,
+    note: `Override other tax to ${productTax.toFixed(2)} and preserve ${shipping.expected.toFixed(2)} shipping tax.`, auto: true });
+  v.status = "Needs fix";
   return true;
 }
 
@@ -92,7 +117,7 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
     v.targetTax = targetTax;
     v.taxDiff = difference(targetTax, q.tax);
     v.scenario = scenarioOf(targetTax, q.tax);
-    if (flagShippingTax(v, q, target, targetTax)) return v;
+    if (planShippingTax(v, q, target, targetTax)) return v;
     if (v.totalDiff === 0 && v.taxDiff === 0) {
       v.status = "Matched";
       return v;
@@ -118,7 +143,7 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
   v.targetTax = fileTax;
   v.taxDiff = difference(fileTax, q.tax);
   v.scenario = scenarioOf(fileTax, q.tax);
-  if (flagShippingTax(v, q, target, fileTax)) return v;
+  if (planShippingTax(v, q, target, fileTax)) return v;
   if (v.taxDiff === 0 && v.totalDiff === 0) {
     v.status = "Matched";
     return v;

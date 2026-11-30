@@ -18,8 +18,13 @@ export const POST = handler(async (req: Request) => {
   const link = qbLink(row.type, original.id);
   const tax = before.targetTax;
   const adjustment = before.plan.adjustment;
+  const shippingTax = before.plan.shippingTax;
   const steps: FixStep[] = [];
-  if (process.env.TAX_OVERRIDE_API !== "no") {
+  if (shippingTax !== undefined) {
+    if (process.env.TAX_OVERRIDE_API !== "no") {
+      steps.push({ kind: "preserve shipping", tax: Math.round((tax - shippingTax) * 100) / 100 });
+    }
+  } else if (process.env.TAX_OVERRIDE_API !== "no") {
     if (!adjustment) steps.push({ kind: "total", tax });
     steps.push({ kind: "lines", tax });
     if (original.raw.TxnTaxDetail?.TaxLine?.length) steps.push({ kind: "override", tax });
@@ -41,7 +46,9 @@ export const POST = handler(async (req: Request) => {
   const adjustmentTotal = (receipt: QDoc) => receipt.lines
     .filter((line) => line.itemId === adjustment?.id && line.taxCode === "NON")
     .reduce((sum, line) => sum + line.amount, 0);
-  const originalValues = (receipt: QDoc) => sameMoney(receipt.tax, original.tax) &&
+  const taxBreakdown = (receipt: QDoc) => (receipt.raw.TxnTaxDetail?.TaxLine || []).map((line: any) =>
+    JSON.stringify([line.TaxLineDetail?.TaxRateRef?.value, line.TaxLineDetail?.NetAmountTaxable, line.Amount])).sort().join("|");
+  const originalValues = (receipt: QDoc) => (shippingTax === undefined || taxBreakdown(receipt) === taxBreakdown(original)) && sameMoney(receipt.tax, original.tax) &&
     sameMoney(receipt.total, original.total) && sameReceiptLines(receipt, original);
 
   async function readCurrent() {
@@ -64,14 +71,17 @@ export const POST = handler(async (req: Request) => {
       current = await applyTaxStep(current, original, step, adjustment);
       await readCurrent();
       const after = view(observed);
-      if (verified(after) && sameMoney(observed.tax, tax) && (adjustment
+      if (verified(after) && sameMoney(observed.tax, tax) &&
+          (shippingTax === undefined || after.shippingTaxVerified === shippingTax) && (adjustment
         ? sameMoney(adjustmentTotal(observed) - adjustmentTotal(original), adjustment.amount)
         : sameReceiptLines(observed, original, step.kind !== "remove") &&
           (step.kind !== "remove" || observed.lines.every((line) => line.kind !== "item" || line.taxCode === "NON")))) {
         return { before, after, verified: true, applied: true, link, message: "Tax and total saved and verified." };
       }
-      if (tax > 0 && after.taxDiff === after.totalDiff && Math.abs(after.totalDiff) === 0.01) roundingDifference = after.totalDiff;
-      lastIssue = `QuickBooks returned tax ${observed.tax.toFixed(2)} and total ${observed.total.toFixed(2)}.`;
+      if (shippingTax === undefined && tax > 0 && after.taxDiff === after.totalDiff && Math.abs(after.totalDiff) === 0.01) roundingDifference = after.totalDiff;
+      lastIssue = shippingTax !== undefined && after.shippingTaxVerified !== shippingTax
+        ? "QuickBooks did not confirm the separate shipping tax in the saved breakdown."
+        : `QuickBooks returned tax ${observed.tax.toFixed(2)} and total ${observed.total.toFixed(2)}.`;
       tried.push(`${step.kind}: ${lastIssue}`);
     } catch (error) {
       recordError(step.kind, error);
@@ -109,6 +119,6 @@ export const POST = handler(async (req: Request) => {
     reason,
     message: unconfirmed ? "QuickBooks did not confirm the original receipt. Check its current values."
       : `QuickBooks could not verify the correction. ${reason}`,
-    taxToEnter: adjustment ? undefined : tax,
+    taxToEnter: adjustment ? undefined : shippingTax === undefined ? tax : Math.round((tax - shippingTax) * 100) / 100,
   };
 });
