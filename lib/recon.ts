@@ -37,6 +37,30 @@ export function scenarioOf(fileTax: number, qboTax: number): Scenario {
   return "B";
 }
 
+/** QuickBooks can add shipping tax separately in the receipt editor after an AST override. */
+function shippingTaxNeedsReview(q: QDoc, targetTax: number, changingReceipt: boolean): boolean {
+  const shipping = q.lines.find((line) => line.itemId === "SHIPPING_ITEM_ID" && line.amount > 0 && line.taxCode !== "NON");
+  if (!shipping || (targetTax === 0 && q.tax === 0)) return false;
+
+  const detail = q.raw.TxnTaxDetail;
+  if (!changingReceipt && detail?.TaxReviewStatus !== "AST_TAX_OVERRIDE") return false;
+  if (shipping.taxCode === "TAX" || !Array.isArray(detail?.TaxLine) || detail.TaxLine.length === 0) return true;
+  // A jurisdiction line based on the shipping charge can appear separately in the editor.
+  return detail.TaxLine.some((line: {
+    Amount?: number; TaxLineDetail?: { NetAmountTaxable?: number; TaxPercent?: number };
+  }) => {
+    const base = line.TaxLineDetail?.NetAmountTaxable;
+    return typeof base === "number" && sameMoney(base, shipping.amount) &&
+      (Number(line.Amount) > 0 || Number(line.TaxLineDetail?.TaxPercent) > 0);
+  });
+}
+
+function flagShippingTax(v: Verdict, q: QDoc, total: number, tax: number): boolean {
+  if (!shippingTaxNeedsReview(q, tax, v.totalDiff !== 0 || v.taxDiff !== 0)) return false;
+  v.blockers.push(`Check the receipt in QuickBooks. Its editor can add shipping tax separately. Confirm the displayed total is ${total.toFixed(2)} with ${tax.toFixed(2)} combined tax before treating this receipt as reconciled.`);
+  return true;
+}
+
 export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Verdict {
   const v = blank(row);
   if (!q) {
@@ -68,6 +92,7 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
     v.targetTax = targetTax;
     v.taxDiff = difference(targetTax, q.tax);
     v.scenario = scenarioOf(targetTax, q.tax);
+    if (flagShippingTax(v, q, target, targetTax)) return v;
     if (v.totalDiff === 0 && v.taxDiff === 0) {
       v.status = "Matched";
       return v;
@@ -93,6 +118,7 @@ export function reconcile(row: Row, q: QDoc | null, refundItem?: RefundItem): Ve
   v.targetTax = fileTax;
   v.taxDiff = difference(fileTax, q.tax);
   v.scenario = scenarioOf(fileTax, q.tax);
+  if (flagShippingTax(v, q, target, fileTax)) return v;
   if (v.taxDiff === 0 && v.totalDiff === 0) {
     v.status = "Matched";
     return v;

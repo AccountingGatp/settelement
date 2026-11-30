@@ -8,6 +8,7 @@ There is no WooCommerce connection and no database; nothing is saved on any serv
 
 - For workbooks, **Line Amount (F)** is the target QuickBooks receipt total. The required tax equals the target less the current QuickBooks pre-tax amount. The app overrides the tax directly and can make item tax codes non-taxable if removing all tax is required. Totals below the pre-tax amount need review.
 - **File Amount (J)** and **Order Total Tax Amount (L)** remain visible as source references. Raw settlement files without Line Amount use settlement amount and file tax. A raw refund with a known tax amount can use the approved `QB_REFUND_ADJUSTMENT_ITEM` for a pre-tax difference.
+- Receipts that may show shipping tax separately after a tax override are sent for review so the QuickBooks receipt editor total can be checked.
 - A correction succeeds only when a separate read of the same QuickBooks receipt confirms the exact target total and tax. Verify and download Excel rechecks each row. The export preserves Line Amount as the target and shows the separate live QuickBooks total and target tax.
 
 ## Settings (Vercel → Environment Variables)
