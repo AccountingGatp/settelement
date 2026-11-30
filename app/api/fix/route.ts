@@ -10,7 +10,7 @@ export const POST = handler(async (req: Request) => {
   assertWritable();
   const row = parseRow(await req.json());
   const { verdict: before, doc } = await checkRow(row);
-  if (before.status !== "Needs fix" || !doc || before.targetTax == null) {
+  if (before.status !== "Needs fix" || !doc || before.targetTax == null || (!before.plan.tax && !before.plan.adjustment)) {
     return { before, after: before, verified: false, applied: false, message: `Current QuickBooks status is “${before.status}”.` };
   }
 

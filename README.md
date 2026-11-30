@@ -6,10 +6,10 @@ There is no WooCommerce connection and no database; nothing is saved on any serv
 
 ## Reconciliation rules
 
-- For workbooks, **Line Amount (F)** is the target QuickBooks receipt total. The required tax equals the target less the current QuickBooks pre-tax amount. The app overrides the tax directly and can make item tax codes non-taxable if removing all tax is required. Totals below the pre-tax amount need review.
-- **File Amount (J)** and **Order Total Tax Amount (L)** remain visible as source references. Raw settlement files without Line Amount use settlement amount and file tax. A raw refund with a known tax amount can use the approved `QB_REFUND_ADJUSTMENT_ITEM` for a pre-tax difference.
+- Compare the workbook’s **Line Amount (F)** directly with the live QuickBooks receipt total. Differences appear under **Fixes needed**.
+- **File Amount (J)** and **Order Total Tax Amount (L)** determine whether the file supports a receipt update. If QuickBooks already matches both, the Excel export refreshes its Line Amount and preserves the original in Changes. The app does not derive tax from an amount discrepancy. Raw settlement files use settlement amount and file tax.
 - When QuickBooks exposes a separate shipping tax rate, the app overrides only the other tax and verifies that the saved tax breakdown still includes the expected shipping tax. Receipts without a separable breakdown require review.
-- A correction succeeds only when a separate read of the same QuickBooks receipt confirms the exact target total and tax. Verify and download Excel rechecks each row. The export preserves Line Amount as the target and shows the separate live QuickBooks total and target tax.
+- A correction succeeds only when a separate read of the same QuickBooks receipt confirms the exact target total and tax. Verify and download Excel rechecks each row. The export keeps the uploaded Line Amount for unresolved receipts and shows the separate live QuickBooks total and approved tax.
 
 ## Settings (Vercel → Environment Variables)
 See `.env.example`. Only these are used: `APP_PASSWORD`, `SESSION_SECRET`, `QB_CLIENT_ID`, `QB_CLIENT_SECRET`, `QB_ENVIRONMENT`, `QB_REDIRECT_URI`, `DOC_PREFIX_SALE`, `DOC_PREFIX_REFUND`, `ALLOW_PRODUCTION_WRITES`, `DEPOSIT_ACCOUNT`, `QB_REFUND_ADJUSTMENT_ITEM`, `TAX_OVERRIDE_API`.

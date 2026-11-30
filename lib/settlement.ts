@@ -66,7 +66,7 @@ function parseOutputSheet(data: Record<string, unknown>[]): Settlement {
       (/^\s*(?:-|\(|\$-)/.test(String(legacyRefundTax ?? "")) ? taxAmount(legacyRefundTax) : null);
     const legacyRefundZeroTax = type === "refund" && refundTax === null &&
       (legacyRefundTax === 0 || /^\s*0(?:\.0+)?\s*$/.test(String(legacyRefundTax ?? "")));
-    rows.push({ order, type, legacyRefundZeroTax, lineAmount: lineAmount ?? undefined, reviewReason, amount: type === "refund" ? -amount : amount, fileTax: type === "refund" ? refundTax : num(d["Order Total Tax Amount"]), docNumber: link, fileFreight: 0, txnId: String(d["Deposit No"] || ""), customer: String(d["Received From"] || "").replace(/\s*\(.*\)\s*$/, ""),
+    rows.push({ order, type, legacyRefundZeroTax, lineAmount: lineAmount ?? undefined, reviewReason, amount: type === "refund" ? -amount : amount, fileTax: type === "refund" ? refundTax : taxAmount(d["Order Total Tax Amount"]), docNumber: link, fileFreight: 0, txnId: String(d["Deposit No"] || ""), customer: String(d["Received From"] || "").replace(/\s*\(.*\)\s*$/, ""),
       date: String(d["Date"] || ""), depositNo: String(d["Deposit No"] || ""), receivedFrom: String(d["Received From"] || "") });
   }
   flagRepeatedOrders(rows);
@@ -80,12 +80,19 @@ function parseOutputSheet(data: Record<string, unknown>[]): Settlement {
 }
 
 export function parseSettlement(buf: ArrayBuffer): Settlement {
-  const wb = XLSX.read(buf, { type: "array" });
+  const book = XLSX.read(buf, { type: "array", bookSheets: true });
   const sheetRows = (name: string) => {
-    const sheet = wb.Sheets[name];
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown> & { __rowNum__: number }>(sheet, { defval: "", raw: false });
-    if (!sheet["!ref"] || !rows.length) return rows;
+    const sheet = XLSX.read(buf, { type: "array", sheets: [name] }).Sheets[name];
+    if (!sheet?.["!ref"]) return [];
     const { s, e } = XLSX.utils.decode_range(sheet["!ref"]);
+    // Worksheet dimensions may include a million formatted but empty rows.
+    let lastRow = s.r;
+    for (const address of Object.keys(sheet)) {
+      if (address.startsWith("!") || sheet[address]?.v == null || sheet[address].v === "") continue;
+      lastRow = Math.max(lastRow, XLSX.utils.decode_cell(address).r);
+    }
+    const range = XLSX.utils.encode_range(s, { r: lastRow, c: e.c });
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown> & { __rowNum__: number }>(sheet, { range, defval: "", raw: false });
     // Accounting formats can display a stored zero as a dash. Preserve numeric tax cells.
     for (let c = s.c; c <= e.c; c++) {
       const header = sheet[XLSX.utils.encode_cell({ r: s.r, c })]?.v;
@@ -98,12 +105,14 @@ export function parseSettlement(buf: ArrayBuffer): Settlement {
     return rows;
   };
   // output workbook: use its "main" sheet (or the first sheet that has the columns)
-  for (const name of ["main", ...wb.SheetNames]) {
-    if (!wb.Sheets[name]) continue;
+  let data: Record<string, unknown>[] = [];
+  for (const name of new Set(["main", ...book.SheetNames])) {
+    if (!book.SheetNames.includes(name)) continue;
     const r = sheetRows(name);
+    if (name === book.SheetNames[0]) data = r;
+    if (r.length && "Transaction ID" in r[0]) break;
     if (r.length && "Linked Transaction Number" in r[0] && ("File Amount" in r[0] || "Line Amount" in r[0])) return parseOutputSheet(r);
   }
-  const data = sheetRows(wb.SheetNames[0]);
   const problems: string[] = [];
   if (!data.length) return { rows: [], skipped: [], problems: ["The file has no rows."], counts: {} };
   const need = ["Transaction ID", "Transaction Status", "Transaction Type", "Settlement Amount", "Invoice Number"];
@@ -129,7 +138,7 @@ export function parseSettlement(buf: ArrayBuffer): Settlement {
     if (seen.has(key)) { problems.push(`Order ${order} appears more than once with the same ${type} amount (${amount.toFixed(2)}). Check the file.`); continue; }
     seen.add(key);
     rows.push({
-      order, type, amount, txnId, fileTax: refund ? taxAmount(d["L2 - Tax"]) : num(d["L2 - Tax"]), fileFreight: num(d["L2 - Freight"]),
+      order, type, amount, txnId, fileTax: taxAmount(d["L2 - Tax"]), fileFreight: num(d["L2 - Freight"]),
       customer: [d["Customer First Name"], d["Customer Last Name"]].filter(Boolean).join(" "),
       ...(() => {
         const date = settleDate(d["Settlement Date/Time"]);

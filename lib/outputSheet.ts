@@ -20,7 +20,7 @@ function figures(v: OutRow, when: "before" | "after") {
   const total = nf ? null : sign * receipt.qboTotal;
   const qbTax = nf ? null : sign * receipt.qboTax;
   const fileTax = v.fileTax == null ? null : sign * v.fileTax;
-  const target = sign * (v.lineAmount ?? v.settle);
+  const target = when === "after" && v.plan.refreshWorkbook && total != null ? total : sign * (v.lineAmount ?? v.settle);
   const targetTax = v.targetTax == null ? fileTax : sign * v.targetTax;
   return { file: sign * Math.abs(v.settle), target, total, qbTax, fileTax, targetTax };
 }
@@ -48,6 +48,7 @@ function addSheet(wb: ExcelJS.Workbook, name: string, rows: OutRow[], when: "bef
 
 function changeText(v: OutRow): string {
   const p = v.plan;
+  if (p.refreshWorkbook) return "Refreshed Line Amount from QuickBooks. No receipt update needed.";
   if (p.adjustment) return `Refund adjustment ${p.adjustment.amount.toFixed(2)} to ${p.adjustment.name}` +
     (p.tax ? ` and set tax to ${p.preview?.taxTo.toFixed(2)}` : "");
   if (p.shippingTax !== undefined) return v.issues.find((issue) => issue.field === "Tax")?.note || "";
@@ -69,8 +70,8 @@ export async function buildOutput(rows: OutRow[], account = process.env.DEPOSIT_
     const initial = v.before || v;
     const t = initial.issues.some((i) => i.field === "Tax"), o = initial.issues.some((i) => i.field !== "Tax");
     const kind = initial.status === "Matched" ? "Matched" : v.status === "Not found" ? "Not found" : o ? "Amount differs (not tax)" : t ? "Tax" : "Review";
-    const reportRow = ws.addRow([v.order, v.type === "sale" ? "Sale" : "Refund", kind, v.final || v.status, initial.scenario, v.inDeposit ? "Yes" : "",
-      v.final === "Skipped" ? "Skipped by the user. Nothing was changed in QuickBooks." : v.final === "Tax to enter by hand" ? `Enter tax ${(v.taxToEnter ?? 0).toFixed(2)} by hand in QuickBooks (Edit sales tax, Apply override).` : changeText(initial),
+    const reportRow = ws.addRow([v.order, v.type === "sale" ? "Sale" : "Refund", kind, v.final || (v.plan.refreshWorkbook ? "Workbook line refreshed" : v.status), initial.scenario, v.inDeposit ? "Yes" : "",
+      v.final === "Skipped" ? "Skipped by the user. Nothing was changed in QuickBooks." : v.final === "Tax to enter by hand" ? `Enter tax ${(v.taxToEnter ?? 0).toFixed(2)} by hand in QuickBooks (Edit sales tax, Apply override).` : changeText(v.plan.refreshWorkbook ? v : initial),
       [v.reason, v.error, ...v.blockers].filter(Boolean).join(" | "),
       v.lineAmount ?? "", v.lineDiff ?? "", v.receiptId ?? "", v.checkedAt ?? ""]);
     reportRow.getCell(9).numFmt = "#,##0.00";

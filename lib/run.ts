@@ -24,7 +24,7 @@ export function parseRow(body: any): Row {
   if (!r || !/^\d+$/.test(String(r.order)) || (r.type !== "sale" && r.type !== "refund") || !Number.isFinite(Number(r.amount)))
     throw new Error("Bad row.");
   const order = String(r.order);
-  const fileTax = r.fileTax == null ? (r.type === "refund" ? null : 0) : Number(r.fileTax);
+  const fileTax = r.fileTax == null ? null : Number(r.fileTax);
   if (fileTax !== null && !Number.isFinite(fileTax)) throw new Error("Invalid file tax.");
   const docNumber = typeof r.docNumber === "string" && r.docNumber.length <= 100 && r.docNumber.match(/\d+$/)?.[0] === order ? r.docNumber : undefined;
   return {
