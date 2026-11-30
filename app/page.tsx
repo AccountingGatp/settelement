@@ -129,7 +129,7 @@ export default function Home() {
       setRes((p) => {
         const previous = p[k];
         if (previous?.final === "Failed" && previous.tried) {
-          if (v.status === "Matched" || (v.status === "Line amount differs" && v.receiptId === previous.receiptId)) {
+          if (v.status === "Matched" && v.receiptId === previous.receiptId) {
             return { ...p, [k]: { ...v, before: previous.before ?? previous, final: "Corrected, verified" } };
           }
           if (v.status === "Needs fix") {
@@ -189,7 +189,7 @@ export default function Home() {
         try {
           const fresh = (await post("/api/check", { row: withPrefix(row) })) as Verdict;
           const sameReceipt = !!fresh.receiptId && fresh.receiptId === previous?.receiptId;
-          const stillCorrected = sameReceipt && (fresh.status === "Matched" || fresh.status === "Line amount differs") &&
+          const stillCorrected = sameReceipt && fresh.status === "Matched" &&
             previous?.final === "Corrected, verified";
           latest[k] = {
             ...fresh, before: previous?.before ?? (previous?.checkedAt ? previous : undefined),
@@ -241,15 +241,15 @@ export default function Home() {
 
   const renderTable = (items: { row: Row; v?: Result }[], showActions = true) => (
               <div className="table-scroll"><table>
-                <thead><tr><th>Order</th><th>Type</th><th>Status</th><th className="num">File amount</th><th className="num">Uploaded line</th><th className="num">QBO total</th><th className="num">File tax</th><th className="num">QBO tax</th><th className="num">Tax diff</th><th className="num">Total diff</th><th className="num">Line diff</th><th>Details</th>{showActions && <th>Actions</th>}</tr></thead>
+                <thead><tr><th>Order</th><th>Type</th><th>Status</th><th className="num">File amount</th><th className="num">Line Amount target</th><th className="num">QBO total</th><th className="num">File tax</th><th className="num">Target tax</th><th className="num">QBO tax</th><th className="num">Tax diff</th><th className="num">Total diff</th><th className="num">Line diff</th><th>Details</th>{showActions && <th>Actions</th>}</tr></thead>
                 <tbody>
                   {items.map(({ row, v }) => v ? (
-                    <Fragment2 key={key(row)} open={open === key(row)} columns={showActions ? 13 : 12}
+                    <Fragment2 key={key(row)} open={open === key(row)} columns={showActions ? 14 : 13}
                       cells={<>
                         <td>{v.link ? <a className="receipt-link" href={v.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>{v.order}</a> : <b>{v.order}</b>}</td><td>{v.type === "sale" ? "Sale" : "Refund"}</td>
                         <td><span className={"chip " + chipClass(label(v))}>{label(v)}</span></td>
                         <td className="num">{money(v.settle)}</td><td className="num">{money(v.lineAmount)}</td><td className="num">{v.status === "Not found" || v.error ? "–" : money(v.qboTotal)}</td>
-                        <td className="num">{money(v.fileTax)}</td><td className="num">{v.status === "Not found" || v.error ? "–" : money(v.qboTax)}</td>
+                        <td className="num">{money(v.fileTax)}</td><td className="num">{money(v.targetTax)}</td><td className="num">{v.status === "Not found" || v.error ? "–" : money(v.qboTax)}</td>
                         <td className="num">{v.status === "Not found" ? "–" : money(v.taxDiff)}</td>
                         <td className="num">{v.status === "Not found" || v.error ? "–" : money(v.totalDiff)}</td>
                         <td className="num">{money(v.lineDiff)}</td>
@@ -373,13 +373,12 @@ export default function Home() {
 function summary(v: Result) {
   if (v.final === "Corrected, verified") return "Saved and verified";
   if (v.final === "Failed" || v.error) return v.error || v.message || "QuickBooks could not complete this receipt.";
-  if (v.status === "Line amount differs") return "The settlement matches QuickBooks. The uploaded Line Amount differs from the current receipt total.";
   if (v.status === "Pending review" || v.status === "Not found") return v.blockers[0] || v.error || "";
   if (v.plan.adjustment) return `Adjust the pre-tax refund by ${money(v.plan.adjustment.amount)} using ${v.plan.adjustment.name}.`;
   if (!v.plan.tax) return "";
   const pv = v.plan.preview, d = pv ? pv.taxTo - pv.taxFrom : 0;
   const amt = pv ? ` Tax ${money(pv.taxFrom)} → ${money(pv.taxTo)} (${d >= 0 ? "+" : "−"}${money(Math.abs(d))}); total ${money(pv.totalFrom)} → ${money(pv.totalTo)}.` : "";
-  return "Override total tax." + amt;
+  return (v.plan.tax.mode === "remove" ? "Remove tax." : "Override total tax.") + amt;
 }
 
 function Fragment2({ cells, detail, open, columns }: { cells: React.ReactNode; detail: React.ReactNode; open: boolean; columns: number }) {

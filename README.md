@@ -4,16 +4,11 @@ Upload the settlement file (the Authorize.net download or the team's `AuthorizeN
 receipt in QuickBooks Online, compares it with the file, corrects the sales tax, and gives back the output workbook.
 There is no WooCommerce connection and no database; nothing is saved on any server.
 
-## The rule (from the team's SOP video)
-- Column **L** of the output file (the file's tax, "Order Total Tax Amount") is the truth. QuickBooks tax (**M**) must equal it, so **TaxDiff = L − M = 0**.
-- When the settlement has zero tax, the direct override uses 0.00.
-- If tax differs, set QuickBooks total tax directly to the file’s tax, including when the receipt contains shipping.
-- QuickBooks tax is lower or missing: total tax is set to the file's tax.
-- The uploaded Line Amount (F) and File Amount (J) are compared separately with the live QuickBooks total. File Amount remains the target when both columns exist. A check or re-upload reads each receipt by ID. Verify and download Excel repeats that read for every row and puts the live figures on main. The Changes sheet records the uploaded line, its difference, and the receipt ID and read time. An attempted fix is verified by a separate receipt read and restored if verification fails and the receipt version still matches.
-- Sales differences before tax require review. A refund with a known tax amount can use the approved adjustment item to post a pre-tax difference.
-- Orders not found in QuickBooks are never created: they are listed in a popup, left as they are, and shown as "Not found" in the output.
-- Fix and Fix All include refunds when the source provides the refunded tax. Signed refund tax in the team workbook is recognized. For a pre-tax refund difference, set `QB_REFUND_ADJUSTMENT_ITEM` to the exact name of the approved active service or non-inventory item in QuickBooks. The tool posts the difference on that item as non-taxable and verifies the resulting refund. Use a populated refund transaction’s `L2 - Tax` in the expanded Authorize.net export or the `Refund Tax Amount` column in a workbook. Use an explicit zero for a tax-free refund. A workbook can also use the sale’s tax for a full refund when it contains one matching sale and one refund for the same order and amount.
-- A match requires zero difference in both the receipt total and the tax, to the cent.
+## Reconciliation rules
+
+- For workbooks, **Line Amount (F)** is the target QuickBooks receipt total. The required tax equals the target less the current QuickBooks pre-tax amount. The app overrides the tax directly and can make item tax codes non-taxable if removing all tax is required. Totals below the pre-tax amount need review.
+- **File Amount (J)** and **Order Total Tax Amount (L)** remain visible as source references. Raw settlement files without Line Amount use settlement amount and file tax. A raw refund with a known tax amount can use the approved `QB_REFUND_ADJUSTMENT_ITEM` for a pre-tax difference.
+- A correction succeeds only when a separate read of the same QuickBooks receipt confirms the exact target total and tax. Verify and download Excel rechecks each row. The export preserves Line Amount as the target and shows the separate live QuickBooks total and target tax.
 
 ## Settings (Vercel → Environment Variables)
 See `.env.example`. Only these are used: `APP_PASSWORD`, `SESSION_SECRET`, `QB_CLIENT_ID`, `QB_CLIENT_SECRET`, `QB_ENVIRONMENT`, `QB_REDIRECT_URI`, `DOC_PREFIX_SALE`, `DOC_PREFIX_REFUND`, `ALLOW_PRODUCTION_WRITES`, `DEPOSIT_ACCOUNT`, `QB_REFUND_ADJUSTMENT_ITEM`, `TAX_OVERRIDE_API`.

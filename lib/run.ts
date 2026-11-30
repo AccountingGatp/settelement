@@ -15,9 +15,6 @@ export async function checkRow(row: Row): Promise<{ verdict: Verdict; doc: Await
   if (doc) {
     verdict.checkedAt = new Date().toISOString();
     verdict.link = qbLink(row.type, doc.id);
-    if (verdict.status === "Matched" && verdict.lineDiff) {
-      verdict.status = "Line amount differs";
-    }
   }
   return { verdict, doc };
 }

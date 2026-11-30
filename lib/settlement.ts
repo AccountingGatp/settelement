@@ -56,9 +56,7 @@ function parseOutputSheet(data: Record<string, unknown>[]): Settlement {
       continue;
     }
     const amount = fileAmount ?? lineAmount!;
-    const reviewReason = "File Amount" in d && fileAmount === null
-      ? "File Amount is missing. The uploaded Line Amount can be compared but cannot authorize a QuickBooks change."
-      : undefined;
+    const reviewReason = "Line Amount" in d && lineAmount === null ? "The workbook has no usable Line Amount for this receipt." : undefined;
     const k = `${type}:${link}:${Math.abs(amount)}:${d["Deposit No"]}:${d["Date"]}`;
     if (seen.has(k)) { problems.push(`Order ${order} appears more than once with the same ${type} amount (${amount.toFixed(2)}). Check the file.`); continue; }
     seen.add(k);

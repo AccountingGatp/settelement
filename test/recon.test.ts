@@ -123,9 +123,14 @@ XLSX.utils.book_append_sheet(lineSource, XLSX.utils.aoa_to_sheet([
 const [lineMismatch, missingTarget] = parseSettlement(XLSX.write(lineSource, { bookType: "xlsx", type: "array" })).rows;
 const live = doc("200", [line("Product", 55)], 5);
 assert.equal(lineMismatch.amount, 60);
-assert.equal(reconcile(lineMismatch, live).totalDiff, 0);
+assert.equal(reconcile(lineMismatch, live).totalDiff, 1.25);
+assert.deepEqual(reconcile(lineMismatch, live).plan.tax, { mode: "set", total: 6.25 });
 assert.equal(reconcile(lineMismatch, live).lineDiff, 1.25);
-assert.equal(reconcile(missingTarget, live).status, "Pending review");
+assert.equal(reconcile(missingTarget, live).status, "Matched");
+assert.deepEqual(reconcile({ ...lineMismatch, lineAmount: 55 }, live).plan.tax, { mode: "remove" });
+assert.equal(reconcile({ ...lineMismatch, lineAmount: 54.99 }, live).status, "Pending review");
+assert.equal(reconcile(lineMismatch, doc("200", [line("Product", 55)], 6.25)).status, "Matched");
+assert.equal(reconcile({ ...lineMismatch, amount: -61, lineAmount: 60, type: "refund" }, live).status, "Matched");
 
 
 const csv = [
@@ -171,13 +176,19 @@ assert.match(explainFailure(null, { taxStillWrong: true }), /did not take/);
   const m = wb.getWorksheet("main")!, o = wb.getWorksheet("Sales_Authnet")!;
   assert.equal(m.getRow(1).getCell(12).value, "Order Total Tax Amount");
   assert.equal(m.getRow(2).getCell(6).value, 49.04); assert.equal(m.getRow(2).getCell(13).value, 4.05); // fixed values
-  assert.equal(m.getRow(2).getCell(14).formula, "ROUND(L2-M2,2)");
+  assert.equal(m.getRow(2).getCell(14).formula, "ROUND(Q2-M2,2)");
   assert.equal(XLSX.read(buffer, { type: "buffer" }).Sheets.main.N2.v, 0);
   assert.equal(o.getRow(2).getCell(13).value, 5.04);                                                       // old values kept on the other sheet
-  assert.equal(m.getRow(3).getCell(6).value, ""); assert.equal(m.getRow(3).getCell(12).value, 1);          // not found: QBO blank, file tax kept
+  assert.equal(m.getRow(3).getCell(16).value, ""); assert.equal(m.getRow(3).getCell(12).value, 1);          // not found: QBO blank, file tax kept
   const zeroTaxRefund = reconcile({ ...refund, amount: -50, fileTax: 0 }, doc("9", [line("Product", 50)], 0, "refund"));
   const zeroRefundOutput = (await buildOutput([zeroTaxRefund])).buffer;
   assert.equal(parseSettlement(Uint8Array.from(zeroRefundOutput).buffer).rows[0].fileTax, 0);
+  const nonmatching = reconcile(lineMismatch, live);
+  const saved = (await buildOutput([nonmatching])).buffer;
+  const [reuploaded] = parseSettlement(Uint8Array.from(saved).buffer).rows;
+  assert.equal(reuploaded.lineAmount, 61.25);
+  assert.equal(XLSX.read(saved, { type: "buffer" }).Sheets.main.P2.v, 60);
+  assert.equal(reconcile(reuploaded, live).status, "Needs fix");
   console.log("logic + output workbook tests passed");
 
   const f = process.env.OUT_0908;
