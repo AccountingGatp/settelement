@@ -50,6 +50,7 @@ function changeText(v: OutRow): string {
   const p = v.plan;
   if (p.adjustment) return `Refund adjustment ${p.adjustment.amount.toFixed(2)} to ${p.adjustment.name}` +
     (p.tax ? ` and set tax to ${p.preview?.taxTo.toFixed(2)}` : "");
+  if (p.shippingTax !== undefined) return v.issues.find((issue) => issue.field === "Tax")?.note || "";
   if (!p.tax) return "";
   const pv = p.preview ? ` | tax ${p.preview.taxFrom.toFixed(2)} → ${p.preview.taxTo.toFixed(2)}, total ${p.preview.totalFrom.toFixed(2)} → ${p.preview.totalTo.toFixed(2)}` : "";
   return `Override total tax to ${p.tax.mode === "remove" ? "0.00" : p.tax.total.toFixed(2)}` + pv;
