@@ -206,7 +206,7 @@ export default function Home() {
         try {
           const fresh = (await post("/api/check", { row: withPrefix(row) })) as Verdict;
           const sameReceipt = !!fresh.receiptId && fresh.receiptId === previous?.receiptId;
-          const stillCorrected = sameReceipt && (fresh.status === "Matched" || fresh.plan.refreshWorkbook) &&
+          const stillCorrected = sameReceipt && fresh.status === "Matched" &&
             previous?.final === "Corrected, verified";
           latest[k] = {
             ...fresh, before: previous?.before ?? (previous?.checkedAt ? previous : undefined),
@@ -246,7 +246,6 @@ export default function Home() {
   }, [list]);
   const needFix = groups["Fixes needed"].length;
   const automaticFixes = groups["Fixes needed"].filter(({ v }) => canApplyFix(v)).length;
-  const workbookUpdates = groups["Fixes needed"].filter(({ v }) => v?.plan.refreshWorkbook).length;
   const failed = groups.Failed?.length ?? 0;
   const review = groups["Review needed"]?.length ?? 0;
   const checked = Object.keys(res).length;
@@ -260,7 +259,7 @@ export default function Home() {
 
   const renderTable = (items: { row: Row; v?: Result }[], showActions = true) => (
               <div className="table-scroll"><table>
-                <thead><tr><th>Order</th><th>Type</th><th>Status</th><th className="num">File amount</th><th className="num">Uploaded Line Amount</th><th className="num">QBO total</th><th className="num">File tax</th><th className="num">Target tax</th><th className="num">QBO tax</th><th className="num">Tax diff</th><th className="num">Settlement diff</th><th className="num">Line diff</th><th>Details</th>{showActions && <th>Actions</th>}</tr></thead>
+                <thead><tr><th>Order</th><th>Type</th><th>Status</th><th className="num">File amount</th><th className="num">Uploaded Line Amount</th><th className="num">QBO total</th><th className="num">File tax</th><th className="num">Target tax</th><th className="num">QBO tax</th><th className="num">Tax diff</th><th className="num">File Amount diff</th><th className="num">Line diff (reference)</th><th>Details</th>{showActions && <th>Actions</th>}</tr></thead>
                 <tbody>
                   {items.map(({ row, v }) => v ? (
                     <Fragment2 key={key(row)} open={open === key(row)} columns={showActions ? 14 : 13}
@@ -273,14 +272,14 @@ export default function Home() {
                         <td className="num">{v.status === "Not found" || v.error ? "–" : money(v.totalDiff)}</td>
                         <td className="num">{money(v.lineDiff)}</td>
                         <td className="small">{summary(v)}
-                          {showActions && (v.final === "Failed" || v.blockers.length > 0 || v.issues.length > 0 || !!v.lineDiff || !!v.reason) &&
+                          {showActions && (v.final === "Failed" || v.blockers.length > 0 || v.issues.length > 0 || !!v.reason) &&
                             <button type="button" className="link receipt-details" aria-expanded={open === key(row)}
                               onClick={() => setOpen(open === key(row) ? null : key(row))}>{open === key(row) ? "Hide details" : "View details"}</button>}
                         </td>
                         {showActions && <td className="nowrap">
                           {canApplyFix(v) && <><button className="btn small" disabled={!canFix || !!progress || fixing} onClick={(e) => { e.stopPropagation(); fixSingle(row); }}>Fix</button> <button className="btn small ghost" disabled={!!progress || fixing} onClick={(e) => { e.stopPropagation(); skipOne(row, true); }}>Skip</button></>}
                           {v.final === "Skipped" && <button className="btn small ghost" disabled={!!progress || fixing} onClick={(e) => { e.stopPropagation(); skipOne(row, false); }}>Undo skip</button>}
-                          {(tabFor(v) === "Failed" || (tabFor(v) === "Fixes needed" && !canApplyFix(v) && !v.plan.refreshWorkbook) || (tabFor(v) === "Review needed" && v.final !== "Skipped")) && <button className="btn small" disabled={!!progress || fixing} onClick={(e) => { e.stopPropagation(); recheckOne(row); }}>Check again</button>}
+                          {(tabFor(v) === "Failed" || (tabFor(v) === "Fixes needed" && !canApplyFix(v)) || (tabFor(v) === "Review needed" && v.final !== "Skipped")) && <button className="btn small" disabled={!!progress || fixing} onClick={(e) => { e.stopPropagation(); recheckOne(row); }}>Check again</button>}
 
                         </td>}
                       </>}
@@ -355,10 +354,6 @@ export default function Home() {
             <div role="progressbar" aria-label={progress.label} aria-valuenow={progress.done} aria-valuemax={progress.total} className="bar"><i style={{ width: `${(progress.done / progress.total) * 100}%` }} /></div>
             <div className="section-heading"><p className="small muted">{progress.label} · {progress.done} of {progress.total}</p><button className="link" onClick={() => { cancel.current = true; }}>Stop after current receipt</button></div>
           </div>}
-          {activeTab === "Fixes needed" && workbookUpdates > 0 && <div className="section-heading">
-            <p>{workbookUpdates} {workbookUpdates === 1 ? "receipt needs" : "receipts need"} a workbook refresh only.</p>
-            <button className="btn ghost small" disabled={working} onClick={() => setTab("Download")}>Go to Download</button>
-          </div>}
           {activeTab === "Download" ? (
             <div className="download-panel">
               <h3>Download results</h3>
@@ -398,7 +393,6 @@ function summary(v: Result) {
   if (v.final === "Failed" || v.error) return v.error || v.message || "QuickBooks could not complete this receipt.";
   if (v.status === "Pending review" || v.status === "Not found") return v.blockers[0] || v.error || "";
   if (v.plan.adjustment) return `Adjust the pre-tax refund by ${money(v.plan.adjustment.amount)} using ${v.plan.adjustment.name}.`;
-  if (v.plan.refreshWorkbook) return "QuickBooks matches the File Amount and tax. Refresh Line Amount in the Excel export.";
   if (v.blockers.length) return v.blockers[0];
   if (v.plan.shippingTax !== undefined) return v.issues.find((issue) => issue.field === "Tax")?.note || "";
   if (!v.plan.tax) return "";

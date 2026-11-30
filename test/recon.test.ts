@@ -37,7 +37,7 @@ assert.equal(scenarioOf(5, 0), "D");
 // B: real 85153 shape: discount line, shipping is QuickBooks's shipping field with no tax code, surplus tax 0.91 = tax on shipping
 { const q: QDoc = { kind: "sale", id: "q85153", syncToken: "0", docNumber: "Woo Order#85153", total: 108.47, tax: 7.24, inDeposit: false, customer: "X", raw: {}, lines: [line("Gas Money", 47.49), line("Orange", 47.49), { kind: "discount", itemId: "", name: "Discount", qty: 0, rate: 0, amount: 4.74, taxCode: "" }, { kind: "item", itemId: "SHIPPING_ITEM_ID", name: "Shipping", qty: 1, rate: 10.99, amount: 10.99, taxCode: "" }] };
   const v = reconcile(row("85153", 107.56, 6.33), q);
-  assert.equal(v.status, "Pending review"); assert.equal(v.plan.tax, undefined); }
+  assert.equal(v.status, "Needs fix"); assert.equal(v.plan.tax, undefined); }
 
 // Intuit's receipt editor can add the normal shipping tax separately from the saved override.
 {
@@ -62,7 +62,7 @@ assert.equal(scenarioOf(5, 0), "D");
   assert.equal(verified(corrected), true);
   assert.equal(corrected.shippingTaxVerified, 0.66);
   q.raw.TxnTaxDetail.TaxReviewStatus = "AST_CALCULATED";
-  assert.equal(reconcile(candidate, q).plan.refreshWorkbook, true);
+  assert.equal(reconcile(candidate, q).status, "Matched");
   assert.equal(reconcile({ ...candidate, lineAmount: 103 }, q).plan.tax, undefined);
   q.raw.TxnTaxDetail.TaxReviewStatus = "AST_TAX_OVERRIDE";
   q.lines[1].taxCode = "NON";
@@ -83,9 +83,9 @@ assert.equal(scenarioOf(5, 0), "D");
 
 // not only tax (a line is missing): review, nothing planned
 { const q = doc("6", [line("Product", 100)], 8); const v = reconcile(row("6", 120, 8), q);
-  assert.equal(v.status, "Pending review"); assert.equal(v.plan.tax, undefined); assert.ok(v.blockers[0].includes("amount before tax")); }
+  assert.equal(v.status, "Needs fix"); assert.equal(v.plan.tax, undefined); assert.ok(v.blockers[0].includes("amount before tax")); }
 // tax equal but total differs: review
-{ const q = doc("7", [line("Product", 100)], 8); const v = reconcile(row("7", 113.99, 8), q); assert.equal(v.status, "Pending review"); }
+{ const q = doc("7", [line("Product", 100)], 8); const v = reconcile(row("7", 113.99, 8), q); assert.equal(v.status, "Needs fix"); }
 
 // A one-cent tax-only difference in either direction requires a fix and cannot pass verification.
 for (const tax of [3.99, 4.01]) {
@@ -96,14 +96,14 @@ for (const tax of [3.99, 4.01]) {
 }
 assert.equal(scenarioOf(0, 0.01), "A");
 assert.equal(scenarioOf(0.01, 0), "D");
-assert.equal(reconcile(row("8", 54, 4), doc("8", [line("Product", 49.99)], 4)).status, "Pending review");
+assert.equal(reconcile(row("8", 54, 4), doc("8", [line("Product", 49.99)], 4)).status, "Needs fix");
 
 // Refunds use the same exact tax-only test when the file specifies refunded tax.
 const refund = row("9", -54, 4, "refund");
 const refundDoc = doc("9", [line("Product", 50)], 4.01, "refund");
 assert.equal(reconcile(refund, refundDoc).status, "Needs fix");
-assert.equal(reconcile({ ...refund, fileTax: null }, refundDoc).status, "Pending review");
-assert.equal(reconcile({ ...refund, amount: -53 }, refundDoc).status, "Pending review");
+assert.equal(reconcile({ ...refund, fileTax: null }, refundDoc).status, "Needs fix");
+assert.equal(reconcile({ ...refund, amount: -53 }, refundDoc).status, "Needs fix");
 assert.equal(reconcile({ ...refund, reviewReason: "Ambiguous refund" }, refundDoc).status, "Pending review");
 assert.equal(reconcile({ ...refund, amount: -50, fileTax: 0 }, refundDoc).plan.tax?.mode, "remove");
 assert.equal(verified(reconcile(refund, doc("9", [line("Product", 50)], 4, "refund"))), true);
@@ -126,7 +126,7 @@ assert.deepEqual(workbookRows.map((r) => r.fileTax), [4, null, 4, 4, 2.77, null,
 assert.equal(workbookRows[0].docNumber, "Woo Refund#100");
 const legacyRefund = workbookRows[4];
 const bookedRefund = doc("103", [line("Product", 40.99)], 2.77, "refund");
-assert.equal(reconcile(legacyRefund, bookedRefund).status, "Pending review");
+assert.equal(reconcile(legacyRefund, bookedRefund).status, "Needs fix");
 const enabledRefund = reconcile(legacyRefund, bookedRefund, { id: "500", name: "Refund adjustment" });
 assert.equal(enabledRefund.status, "Needs fix");
 assert.equal(enabledRefund.taxDiff, 0);
@@ -140,7 +140,7 @@ assert.equal(dashFormattedZero.legacyRefundZeroTax, true);
 assert.equal(verified(reconcile(dashFormattedZero, zeroTaxReceipt)), true);
 assert.equal(reconcile(dashFormattedZero, zeroTaxReceipt).taxDiff, 0);
 assert.deepEqual(reconcile(dashFormattedZero, zeroTaxReceipt).plan, {});
-assert.equal(reconcile({ ...dashFormattedZero, amount: -58 }, zeroTaxReceipt).status, "Pending review");
+assert.equal(reconcile({ ...dashFormattedZero, amount: -58 }, zeroTaxReceipt).status, "Needs fix");
 assert.equal(reconcile(dashFormattedZero, doc("104", [line("Product", 56.67)], 1, "refund")).status, "Pending review");
 assert.equal(reconcile(workbookRows[6], zeroTaxReceipt).status, "Pending review");
 
@@ -149,16 +149,20 @@ XLSX.utils.book_append_sheet(lineSource, XLSX.utils.aoa_to_sheet([
   ["Linked Transaction Number", "Line Amount", "File Amount", "Order Total Tax Amount"],
   ["Woo Order#200", 61.25, 60, 5],
   ["Woo Order#201", 60, "", 5],
+  ["Woo Order#202", "", 60, 5],
 ]), "main");
-const [lineMismatch, missingTarget] = parseSettlement(XLSX.write(lineSource, { bookType: "xlsx", type: "array" })).rows;
+const parsedLineSource = parseSettlement(XLSX.write(lineSource, { bookType: "xlsx", type: "array" }));
+const [lineMismatch, missingLine] = parsedLineSource.rows;
+assert.equal(parsedLineSource.rows.length, 2);
+assert.match(parsedLineSource.problems[0], /201.*File Amount/);
 const live = doc("200", [line("Product", 55)], 5);
 assert.equal(lineMismatch.amount, 60);
 assert.equal(reconcile(lineMismatch, live).totalDiff, 0);
 assert.equal(reconcile(lineMismatch, live).plan.tax, undefined);
-assert.equal(reconcile(lineMismatch, live).plan.refreshWorkbook, true);
-assert.equal(reconcile(lineMismatch, live).status, "Needs fix");
+assert.deepEqual(reconcile(lineMismatch, live).plan, {});
+assert.equal(reconcile(lineMismatch, live).status, "Matched");
 assert.equal(reconcile(lineMismatch, live).lineDiff, 1.25);
-assert.equal(reconcile(missingTarget, live).status, "Matched");
+assert.equal(reconcile(missingLine, live).status, "Matched");
 const staleTax = doc("200", [line("Product", 55)], 6.25);
 assert.deepEqual(reconcile(lineMismatch, staleTax).plan.tax, { mode: "set", total: 5 });
 const noTaxExpected = { ...lineMismatch, amount: 55, fileTax: 0 };
@@ -220,10 +224,12 @@ assert.match(explainFailure(null, { taxStillWrong: true }), /did not take/);
   const zeroTaxRefund = reconcile({ ...refund, amount: -50, fileTax: 0 }, doc("9", [line("Product", 50)], 0, "refund"));
   const zeroRefundOutput = (await buildOutput([zeroTaxRefund])).buffer;
   assert.equal(parseSettlement(Uint8Array.from(zeroRefundOutput).buffer).rows[0].fileTax, 0);
-  const nonmatching = reconcile(lineMismatch, live);
-  const saved = (await buildOutput([nonmatching])).buffer;
+  const saved = (await buildOutput([reconcile(lineMismatch, live)])).buffer;
   const [reuploaded] = parseSettlement(Uint8Array.from(saved).buffer).rows;
-  assert.equal(reuploaded.lineAmount, 60);
+  assert.equal(reuploaded.lineAmount, 61.25);
+  const amountDiff = XLSX.read(saved, { type: "buffer" }).Sheets.main.K2;
+  assert.equal(amountDiff.f, "ROUND(P2-J2,2)");
+  assert.equal(amountDiff.v, 0);
   assert.equal(XLSX.read(saved, { type: "buffer" }).Sheets.main.P2.v, 60);
   assert.equal(reconcile(reuploaded, live).status, "Matched");
   assert.equal(XLSX.read(saved, { type: "buffer" }).Sheets.Changes.I2.v, 61.25);
