@@ -4,15 +4,18 @@ Upload the settlement file (the Authorize.net download or the team's `AuthorizeN
 receipt in QuickBooks Online, compares it with the file, corrects the sales tax, and gives back the output workbook.
 There is no WooCommerce connection and no database; nothing is saved on any server.
 
-## Reconciliation rules
-
-- Compare the workbook’s **File Amount (J)** directly with the live QuickBooks receipt total. Amount differences appear under **Fixes needed**. Uploaded **Line Amount (F)** is displayed for reference.
-- **File Amount (J)** and **Order Total Tax Amount (L)** determine whether the file supports a receipt update. The app uses the stated file tax for tax changes. Raw settlement files use settlement amount and file tax.
-- When QuickBooks exposes a separate shipping tax rate, the app overrides only the other tax and verifies that the saved tax breakdown still includes the expected shipping tax. Receipts without a separable breakdown require review.
-- A correction succeeds only when a separate read of the same QuickBooks receipt confirms the exact target total and tax. Verify and download Excel rechecks each row. The export preserves the uploaded Line Amount and shows the live QuickBooks total alongside File Amount and approved tax.
+## The rule (from the team's SOP video)
+- Column **L** of the output file (the file's tax, "Order Total Tax Amount") is the truth. QuickBooks tax (**M**) must equal it, so **TaxDiff = L − M = 0**.
+- File has no tax, QuickBooks has: tax is removed (Taxable unticked on every line).
+- QuickBooks tax is higher, usually because shipping was taxed: shipping is made non-taxable if that gives exactly the file's tax; otherwise the total tax is set to the file's tax.
+- QuickBooks tax is lower or missing: total tax is set to the file's tax.
+- The receipt total (**F**, "Line Amount") follows the new tax. Each fix is saved, re-read from QuickBooks and compared again; if it does not match, the receipt is put back.
+- If the difference is more than tax (a line is missing or wrong), nothing is changed and the row is listed for a person.
+- Orders not found in QuickBooks are never created: they are listed in a popup, left as they are, and shown as "Not found" in the output.
+- Refunds are checked but not changed automatically.
 
 ## Settings (Vercel → Environment Variables)
-See `.env.example`. Only these are used: `APP_PASSWORD`, `SESSION_SECRET`, `QB_CLIENT_ID`, `QB_CLIENT_SECRET`, `QB_ENVIRONMENT`, `QB_REDIRECT_URI`, `DOC_PREFIX_SALE`, `DOC_PREFIX_REFUND`, `ALLOW_PRODUCTION_WRITES`, `DEPOSIT_ACCOUNT`, `QB_REFUND_ADJUSTMENT_ITEM`, `TAX_OVERRIDE_API`.
+See `.env.example`. Only these are used: `APP_PASSWORD`, `SESSION_SECRET`, `QB_CLIENT_ID`, `QB_CLIENT_SECRET`, `QB_ENVIRONMENT`, `QB_REDIRECT_URI`, `DOC_PREFIX_SALE`, `DOC_PREFIX_REFUND`, `ALLOW_PRODUCTION_WRITES`, `DEPOSIT_ACCOUNT`.
 You can delete `WOO_*`, `SUPABASE_*`, `KV_*`, `UPSTASH_*` and `TAX_VIA_API`.
 
 ## QuickBooks login
@@ -22,8 +25,12 @@ If the cookie is cleared, connect again.
 ## First test on the real company
 1. `QB_ENVIRONMENT=production`, production keys, `ALLOW_PRODUCTION_WRITES=no`. Connect, upload the file, run the check. Nothing is changed.
 2. Set `ALLOW_PRODUCTION_WRITES=yes`, fix one receipt, open it in QuickBooks and confirm. Then use Fix all.
-3. The app tries supported tax payloads on each receipt and verifies the saved total and tax. It attempts to restore the original receipt if every correction fails. Fix All continues with other receipts and records the outcome in the Failed tab. Set `TAX_OVERRIDE_API=no` to disable exact-tax overrides.
-4. The workflow opens Fixes needed after the check and advances to Failed, Review needed, or Download as each queue clears.
+3. How a tax difference is fixed, in order (each step is saved, saved once more so QuickBooks recalculates, re-read and compared with the file; a step that does not match is undone before the next):
+   - file has no tax: all lines made non-taxable;
+   - surplus tax that could be tax on shipping: the shipping line made non-taxable;
+   - otherwise the exact tax is written the way the *See the math* override screen stores it (new amount on the tax lines plus the override difference), up to 3 corrections.
+   If none works the row shows **Tax to enter by hand** with the figure (Edit sales tax → enter it → Apply override → Save), then **Check again**.
+   Set `TAX_OVERRIDE_API=no` to switch the exact-amount step off. **Fix all** stops at the first receipt that could not be put back.
 
 ## Develop
 `npm install`, `npm test`, `npm run dev`.

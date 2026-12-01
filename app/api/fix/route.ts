@@ -1,8 +1,9 @@
+// Apply the tax fix for one row. The plan is re-computed here from fresh QuickBooks data (the browser's copy is never trusted),
+// the receipt is saved, re-read from QuickBooks and compared with the file again. If it does not match, the receipt is put back.
 import { handler } from "@/lib/route";
 import { checkRow, parseRow } from "@/lib/run";
-import { applyTaxStep, assertWritable, reread, restore, sameReceiptLines, explainFailure, qbLink, QuickBooksError, type FixStep, type QDoc } from "@/lib/qb";
-import { reconcile, sameMoney, verified } from "@/lib/recon";
-
+import { applyFix, assertWritable, overrideTax, recalc, reread, restore, explainFailure, qbLink, type FixPlan } from "@/lib/qb";
+import { reconcile, verified } from "@/lib/recon";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
@@ -10,115 +11,50 @@ export const POST = handler(async (req: Request) => {
   assertWritable();
   const row = parseRow(await req.json());
   const { verdict: before, doc } = await checkRow(row);
-  if (before.status !== "Needs fix" || !doc || before.targetTax == null || (!before.plan.tax && !before.plan.adjustment)) {
-    return { before, after: before, verified: false, applied: false, message: `Current QuickBooks status is “${before.status}”.` };
+  if (before.status !== "Needs fix" || !doc || !before.plan.tax) return { before, after: before, verified: false, applied: false, message: `Nothing was changed: status is “${before.status}”.` };
+
+  const link = qbLink(row.type, doc.id);
+  const target = before.plan.tax;
+  const taxToEnter = target.mode === "set" ? target.total : undefined;
+  // Ways to reach the file's tax, in order. The first one that verifies wins; a failed one is undone before the next is tried.
+  //  remove: all lines non-taxable.  untax: the shipping line non-taxable.  override: the exact amount, as the "See the math" screen stores it.
+  type Step = { name: string; plan?: FixPlan; override?: boolean };
+  const attempts: Step[] = [];
+  if (target.mode === "remove") attempts.push({ name: "remove tax", plan: { tax: target } });
+  else {
+    if (before.plan.untaxShipping) attempts.push({ name: "shipping non-taxable", plan: { untaxItemId: before.plan.untaxShipping.itemId } });
+    if (before.scenario !== "D" && process.env.TAX_OVERRIDE_API !== "no") attempts.push({ name: "tax override", override: true });
   }
+  if (!attempts.length)
+    return { before, after: before, verified: false, applied: false, manualTax: true, taxToEnter, link, tried: [],
+      message: `Nothing was changed. Open the receipt, choose Edit sales tax (see the math), enter ${taxToEnter!.toFixed(2)}, reason Other, Apply override, Save. Then check this row again.` };
 
-  const original = doc;
-  const link = qbLink(row.type, original.id);
-  const tax = before.targetTax;
-  const adjustment = before.plan.adjustment;
-  const shippingTax = before.plan.shippingTax;
-  const steps: FixStep[] = [];
-  if (shippingTax !== undefined) {
-    if (process.env.TAX_OVERRIDE_API !== "no") {
-      steps.push({ kind: "preserve shipping", tax: Math.round((tax - shippingTax) * 100) / 100 });
-    }
-  } else if (process.env.TAX_OVERRIDE_API !== "no") {
-    if (!adjustment) steps.push({ kind: "total", tax });
-    steps.push({ kind: "lines", tax });
-    if (original.raw.TxnTaxDetail?.TaxLine?.length) steps.push({ kind: "override", tax });
-  } else if (adjustment && !before.plan.tax) {
-    steps.push({ kind: "lines", tax });
-  }
-
-  if (tax === 0 && before.plan.tax) steps.push({ kind: "remove", tax });
-
-  const tried: string[] = [];
-  let observed = original;
-  let observedAt = before.checkedAt;
-  let current = original;
-  let changed = false;
-  let unconfirmed = false;
-  let lastIssue = "";
-  let compensated = false;
-  const view = (receipt: QDoc) => ({ ...reconcile(row, receipt, adjustment), link, checkedAt: observedAt });
-  const adjustmentTotal = (receipt: QDoc) => receipt.lines
-    .filter((line) => line.itemId === adjustment?.id && line.taxCode === "NON")
-    .reduce((sum, line) => sum + line.amount, 0);
-  const taxBreakdown = (receipt: QDoc) => (receipt.raw.TxnTaxDetail?.TaxLine || []).map((line: any) =>
-    JSON.stringify([line.TaxLineDetail?.TaxRateRef?.value, line.TaxLineDetail?.NetAmountTaxable, line.Amount])).sort().join("|");
-  const originalValues = (receipt: QDoc) => (shippingTax === undefined || taxBreakdown(receipt) === taxBreakdown(original)) && sameMoney(receipt.tax, original.tax) &&
-    sameMoney(receipt.total, original.total) && sameReceiptLines(receipt, original);
-
-  async function readCurrent() {
-    observed = await reread(row.type, original.id);
-    observedAt = new Date().toISOString();
-    if (observed.docNumber !== original.docNumber || String(observed.syncToken) !== String(current.syncToken)) throw new Error("QuickBooks returned a different receipt version. Check the current receipt.");
-  }
-
-  function recordError(step: string, error: unknown) {
-    const trace = error instanceof QuickBooksError ? [error.code, error.traceId].filter(Boolean).join(" / ") : "";
-    lastIssue = explainFailure(error);
-    tried.push(`${step}: ${lastIssue}${trace ? ` [${trace}]` : ""}`);
-    console.warn("settlement.quickbooks.failure", { step, type: row.type, code: error instanceof QuickBooksError ? error.code : undefined, trace });
-  }
-
-  for (let i = 0; i < steps.length; i++) {
-    const step = steps[i];
-    let roundingDifference = 0;
+  const original = JSON.parse(JSON.stringify(doc.raw)); // kept so the receipt can be put back
+  let cur = doc, wrote = false, lastReason = "", rolledBack = true, rollbackError = "";
+  const tried: string[] = []; // what QuickBooks actually held after each try, to show the person
+  for (const step of attempts) {
+    cur = await reread(row.type, doc.id); // fresh version number before every try
     try {
-      current = await applyTaxStep(current, original, step, adjustment);
-      await readCurrent();
-      const after = view(observed);
-      if (verified(after) && sameMoney(observed.tax, tax) &&
-          (shippingTax === undefined || after.shippingTaxVerified === shippingTax) && (adjustment
-        ? sameMoney(adjustmentTotal(observed) - adjustmentTotal(original), adjustment.amount)
-        : sameReceiptLines(observed, original, step.kind !== "remove") &&
-          (step.kind !== "remove" || observed.lines.every((line) => line.kind !== "item" || line.taxCode === "NON")))) {
-        return { before, after, verified: true, applied: true, link, message: "Tax and total saved and verified." };
-      }
-      if (shippingTax === undefined && tax > 0 && after.taxDiff === after.totalDiff && Math.abs(after.totalDiff) === 0.01) roundingDifference = after.totalDiff;
-      lastIssue = shippingTax !== undefined && after.shippingTaxVerified !== shippingTax
-        ? "QuickBooks did not confirm the separate shipping tax in the saved breakdown."
-        : `QuickBooks returned tax ${observed.tax.toFixed(2)} and total ${observed.total.toFixed(2)}.`;
-      tried.push(`${step.kind}: ${lastIssue}`);
-    } catch (error) {
-      recordError(step.kind, error);
-      try { await readCurrent(); }
-      catch (readError) { recordError("verify", readError); unconfirmed = true; break; }
+      if (step.override) { await overrideTax(row.type, doc.id, target.mode === "set" ? target.total : 0); wrote = true; }
+      else { await applyFix(cur, step.plan!); wrote = true; await recalc(row.type, doc.id, step.plan?.tax?.mode === "set"); }
     }
-
-    // Only try another update if QuickBooks still has the original figures and lines.
-    if (!originalValues(observed)) {
-      changed = true;
-      try {
-        current = await restore(current, original);
-        await readCurrent();
-        unconfirmed = !originalValues(observed);
-      } catch (error) {
-        recordError("restore", error);
-        unconfirmed = true;
-        // Never use a fresh SyncToken to overwrite a concurrent edit.
-        try { observed = await reread(row.type, original.id); observedAt = new Date().toISOString(); } catch { /* Keep the last known figures. */ }
-      }
-      if (unconfirmed) break;
-    }
-    if (roundingDifference && !compensated) {
-      compensated = true;
-      steps.splice(i + 1, 0, { ...step, tax: Math.round((tax + roundingDifference) * 100) / 100 });
-    }
+    catch (e) { lastReason = explainFailure(e); continue; } // QuickBooks refused: nothing was written
+    const again = await reread(row.type, doc.id);
+    const after = reconcile(row, again);
+    if (verified(after)) return { before, after, verified: true, applied: true, link, message: "Saved and verified: QuickBooks tax and total now match the file." };
+    lastReason = explainFailure(null, { taxStillWrong: Math.abs(after.taxDiff) > 0.01, totalStillWrong: Math.abs(after.totalDiff) > 0.01 });
+    tried.push(`${step.name}: QuickBooks showed tax ${again.tax.toFixed(2)}, total ${again.total.toFixed(2)} (needed ${after.fileTax.toFixed(2)} and ${after.settle.toFixed(2)})`);
+    try { // put the receipt back and check that it really is back
+      cur = await restore(row.type, doc.id, original);
+      rolledBack = Math.abs(cur.total - doc.total) < 0.011 && Math.abs(cur.tax - doc.tax) < 0.011;
+      if (!rolledBack) rollbackError = `After the rollback QuickBooks shows total ${cur.total} and tax ${cur.tax}, not the original ${doc.total} and ${doc.tax}.`;
+    } catch (e) { rolledBack = false; rollbackError = e instanceof Error ? e.message : String(e); break; }
   }
 
-  if (tried.length) {
-    console.warn("settlement.quickbooks.unverified", { type: row.type, attempts: tried.length, unconfirmed });
-  }
-  const reason = lastIssue || "No compatible update is enabled.";
-  return {
-    before, after: view(observed), verified: false, applied: changed || unconfirmed, failed: true, link, tried,
-    reason,
-    message: unconfirmed ? "QuickBooks did not confirm the original receipt. Check its current values."
-      : `QuickBooks could not verify the correction. ${reason}`,
-    taxToEnter: adjustment ? undefined : shippingTax === undefined ? tax : Math.round((tax - shippingTax) * 100) / 100,
-  };
+  if (!rolledBack)
+    return { before, after: before, verified: false, applied: true, reason: lastReason, rolledBack: false, rollbackError, link, tried, message: `Not fixed: ${lastReason} The receipt could NOT be put back automatically (${rollbackError}). Open it in QuickBooks and check it. What happened: ${tried.join("; ")}.` };
+  if (target.mode === "set")
+    return { before, after: before, verified: false, applied: false, manualTax: true, taxToEnter, reason: lastReason, rolledBack: wrote, link,
+      tried, message: `QuickBooks would not take this tax through the API (${lastReason}; ${tried.join("; ")}). Nothing was left changed. Open the receipt, choose Edit sales tax, enter ${taxToEnter!.toFixed(2)}, Apply override, Save. Then check this row again.` };
+  return { before, after: before, verified: false, applied: false, refused: true, reason: lastReason, rolledBack: wrote, link, tried, message: `Not fixed: ${lastReason}${wrote ? " The receipt was put back to how it was." : " Nothing was changed."}` };
 });
