@@ -2,7 +2,7 @@
 // the receipt is saved, re-read from QuickBooks and compared with the file again. If it does not match, the receipt is put back.
 import { handler } from "@/lib/route";
 import { checkRow, parseRow } from "@/lib/run";
-import { applyFix, assertWritable, overrideTax, recalc, reread, restore, explainFailure, qbLink, type FixPlan } from "@/lib/qb";
+import { applyFix, assertWritable, overrideTax, recalc, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, type FixPlan } from "@/lib/qb";
 import { reconcile, verified } from "@/lib/recon";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -18,12 +18,16 @@ export const POST = handler(async (req: Request) => {
   const taxToEnter = target.mode === "set" ? target.total : undefined;
   // Ways to reach the file's tax, in order. The first one that verifies wins; a failed one is undone before the next is tried.
   //  remove: all lines non-taxable.  untax: the shipping line non-taxable.  override: the exact amount, as the "See the math" screen stores it.
-  type Step = { name: string; plan?: FixPlan; override?: boolean };
+  type Step = { name: string; plan?: FixPlan; override?: boolean; direct?: "whole" | "adaptive" };
   const attempts: Step[] = [];
   if (target.mode === "remove") attempts.push({ name: "remove tax", plan: { tax: target } });
   else {
     if (before.plan.untaxShipping) attempts.push({ name: "shipping non-taxable", plan: { untaxItemId: before.plan.untaxShipping.itemId } });
-    if (before.scenario !== "D" && process.env.TAX_OVERRIDE_API !== "no") attempts.push({ name: "tax override", override: true });
+    if (process.env.TAX_OVERRIDE_API !== "no") {
+      // plain total tax first (includes shipping tax), then total tax with shipping tax added on top by QuickBooks, then the per-line override
+      attempts.push({ name: "total tax", direct: "whole" }, { name: "total tax, shipping on top", direct: "adaptive" });
+      if (before.scenario !== "D") attempts.push({ name: "tax override", override: true });
+    }
   }
   if (!attempts.length)
     return { before, after: before, verified: false, applied: false, manualTax: true, taxToEnter, link, tried: [],
@@ -35,7 +39,8 @@ export const POST = handler(async (req: Request) => {
   for (const step of attempts) {
     cur = await reread(row.type, doc.id); // fresh version number before every try
     try {
-      if (step.override) { await overrideTax(row.type, doc.id, target.mode === "set" ? target.total : 0); wrote = true; }
+      if (step.direct) { const t = target.mode === "set" ? target.total : 0; if (step.direct === "whole") await setTotalTax(row.type, doc.id, t, true); else await setTotalTaxAdaptive(row.type, doc.id, t); wrote = true; }
+      else if (step.override) { await overrideTax(row.type, doc.id, target.mode === "set" ? target.total : 0); wrote = true; }
       else { await applyFix(cur, step.plan!); wrote = true; await recalc(row.type, doc.id, step.plan?.tax?.mode === "set"); }
     }
     catch (e) { lastReason = explainFailure(e); continue; } // QuickBooks refused: nothing was written

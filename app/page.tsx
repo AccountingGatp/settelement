@@ -30,6 +30,17 @@ async function pool<T>(items: T[], n: number, fn: (x: T) => Promise<void>, stop:
   await Promise.all(Array.from({ length: n }, async () => { while (i < items.length && !stop()) { const x = items[i++]; await fn(x); } }));
 }
 
+const tabs = ["Fixes needed", "Failed", "Review needed", "Matched", "Corrected", "Download"] as const;
+type Tab = typeof tabs[number];
+function tabFor(v: Result): Tab {
+  if (v.error || v.final?.startsWith("Failed") || v.final === "Tax to enter by hand") return "Failed";
+  if (v.final === "Skipped") return "Review needed";
+  if (v.final === "Corrected, verified") return "Corrected";
+  if (v.status === "Needs fix") return v.plan.tax ? "Fixes needed" : "Review needed";
+  if (v.status === "Matched") return "Matched";
+  return "Review needed";
+}
+
 export default function Home() {
   const [st, setSt] = useState<St | null>(null);
   const [err, setErr] = useState("");
@@ -38,7 +49,8 @@ export default function Home() {
   const [popup, setPopup] = useState(false);
   const [res, setRes] = useState<Record<string, Result>>({});
   const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
-  const [filter, setFilter] = useState("All");
+  const [tab, setTab] = useState<Tab | null>(null);
+  const [fileName, setFileName] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const cancel = useRef(false);
 
@@ -49,7 +61,7 @@ export default function Home() {
   }, []);
 
   async function upload(f: File) {
-    setErr(""); setRead(null); setRes({}); setBusy("Reading the file and looking up QuickBooks…");
+    setErr(""); setRead(null); setRes({}); setTab(null); setFileName(f.name); setOpen(null); setBusy("Reading settlement file…");
     try {
       // The file is read here in the browser (the output workbooks are over 5 MB, more than the server accepts);
       // only the small list of rows goes to the server.
@@ -58,7 +70,7 @@ export default function Home() {
       const r = await fetch("/api/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settlement }) });
       const j = await r.json().catch(() => ({ error: `Server error ${r.status}` }));
       if (!r.ok || j.error) throw new Error(j.error || "Could not read the file.");
-      setRead(j); if (j.missingInQbo?.length) setPopup(true);
+      setRead(j);
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     setBusy("");
   }
@@ -67,7 +79,7 @@ export default function Home() {
 
   async function runChecks() {
     if (!read) return;
-    cancel.current = false; setErr(""); setRes({});
+    cancel.current = false; setErr(""); setRes({}); setTab(null);
     let done = 0;
     setProgress({ done, total: read.rows.length, label: "Checking against QuickBooks" });
     await pool(read.rows, 2, async (row) => {
@@ -112,10 +124,10 @@ export default function Home() {
 
   async function fixAll() {
     if (!read) return;
-    const todo = read.rows.filter((r) => res[key(r)]?.status === "Needs fix" && !res[key(r)]?.final);
+    const todo = read.rows.filter((r) => { const v = res[key(r)]; return v && tabFor(v) === "Fixes needed" && !v.final; });
     if (!todo.length) return;
     if (!confirm(`Apply the planned fix to ${todo.length} receipt(s) in QuickBooks?\n\nEach one is re-checked, saved and verified.`)) return;
-    cancel.current = false; let done = 0;
+    cancel.current = false; setTab(null); let done = 0;
     setProgress({ done, total: todo.length, label: "Fixing" });
     let failsInARow = 0;
     await pool(todo, 1, async (row) => {
@@ -131,7 +143,7 @@ export default function Home() {
   /** Every row that is not matched or fixed, with the reason and the exact change it needs, so nothing is lost. */
   function needsPerson() {
     const q = (x: string) => `"${String(x ?? "").replace(/"/g, '""')}"`;
-    const rows = Object.values(res).filter((v) => v.final !== "Corrected, verified" && v.status !== "Matched");
+    const rows = Object.values(res).filter((v) => tabFor(v) !== "Matched" && tabFor(v) !== "Corrected");
     const head = ["Order", "Type", "Status", "File amount", "File tax", "QBO total", "QBO tax", "TaxDiff", "Change needed", "Reason"];
     const lines = rows.map((v) => [v.order, v.type, v.final || v.status, money(v.settle), money(v.fileTax), v.status === "Not found" ? "" : money(v.qboTotal), v.status === "Not found" ? "" : money(v.qboTax), v.status === "Not found" ? "" : money(v.taxDiff),
       v.final === "Skipped" ? "Skipped: " + summary({ ...v, final: undefined }) : summary(v), [v.reason, v.error, ...v.blockers].filter(Boolean).join(" | ")].map(q).join(","));
@@ -146,46 +158,52 @@ export default function Home() {
 
   const list = useMemo(() => (read ? read.rows.map((r) => ({ row: r, v: res[key(r)] })) : []), [read, res]);
   const label = (x: Result) => x.final || x.status;
-  const counts = useMemo(() => {
-    const c: Record<string, number> = {};
-    for (const x of Object.values(res)) c[label(x)] = (c[label(x)] || 0) + 1;
-    return c;
-  }, [res]);
-  const shown = list.filter((x) => filter === "All" || (x.v && label(x.v) === filter));
+  const groups = useMemo(() => {
+    const g: Record<Tab, typeof list> = { "Fixes needed": [], Failed: [], "Review needed": [], Matched: [], Corrected: [], Download: [] };
+    for (const e of list) if (e.v) g[tabFor(e.v)].push(e);
+    return g;
+  }, [list]);
+  const needFix = groups["Fixes needed"].length, failed = groups.Failed.length, review = groups["Review needed"].length;
+  const matched = groups.Matched.length, corrected = groups.Corrected.length, checked = Object.keys(res).length;
+  const activeTab: Tab = progress ? "Fixes needed" : tab ?? (needFix ? "Fixes needed" : failed ? "Failed" : review ? "Review needed" : "Download");
+  const tabCounts: Record<Tab, number | null> = { "Fixes needed": needFix, Failed: failed, "Review needed": review, Matched: matched, Corrected: corrected, Download: null };
   const canFix = !!st?.writesAllowed;
-  const needFix = counts["Needs fix"] || 0;
+  const working = !!progress;
 
-  const renderTable = (items: { row: Row; v?: Result }[]) => (
-              <table>
-                <thead><tr><th>Order</th><th>Type</th><th>Status</th><th className="num">File amount</th><th className="num">QBO total</th><th className="num">File tax</th><th className="num">QBO tax</th><th className="num">TaxDiff</th><th>What will change</th><th /></tr></thead>
+  const renderTable = (items: { row: Row; v?: Result }[], showActions = true) => (
+              <div className="table-scroll"><table>
+                <thead><tr><th>Order</th><th>Type</th><th>Status</th><th className="num">File amount</th><th className="num">QBO total</th><th className="num">File tax</th><th className="num">QBO tax</th><th className="num">TaxDiff</th><th>What will change</th>{showActions && <th>Actions</th>}</tr></thead>
                 <tbody>
                   {items.map(({ row, v }) => v ? (
-                    <Fragment2 key={key(row)} open={open === key(row)} onToggle={() => setOpen(open === key(row) ? null : key(row))}
+                    <Fragment2 key={key(row)} open={open === key(row)} columns={showActions ? 10 : 9}
                       cells={<>
-                        <td><b>{v.order}</b></td><td>{v.type === "sale" ? "Sale" : "Refund"}</td>
-                        <td><span className={"chip " + chipClass(label(v))}>{label(v)}</span>{v.inDeposit && <span className="chip dep">In deposit</span>}{}</td>
+                        <td>{v.link ? <a className="receipt-link" href={v.link} target="_blank" rel="noreferrer">{v.order}</a> : <b>{v.order}</b>}</td><td>{v.type === "sale" ? "Sale" : "Refund"}</td>
+                        <td><span className={"chip " + chipClass(label(v))}>{label(v)}</span>{v.inDeposit && <span className="chip dep">In deposit</span>}</td>
                         <td className="num">{money(v.settle)}</td><td className="num">{v.qboTotal ? money(v.qboTotal) : "-"}</td>
                         <td className="num">{money(v.fileTax)}</td><td className="num">{money(v.qboTax)}</td>
                         <td className="num">{v.status === "Not found" ? "–" : v.after ? money(v.after.taxDiff) : money(v.taxDiff)}</td>
-                        <td className="small">{summary(v)}</td>
-                        <td className="nowrap">
-                          {v.status === "Needs fix" && !v.final && <><button className="btn small" disabled={!canFix} onClick={(e) => { e.stopPropagation(); fixOne(row); }}>Fix</button> <button className="btn small ghost" onClick={(e) => { e.stopPropagation(); skipOne(row, true); }}>Skip</button></>}
-                          {v.final === "Skipped" && <button className="btn small ghost" onClick={(e) => { e.stopPropagation(); skipOne(row, false); }}>Undo skip</button>}
-                          {v.final === "Tax to enter by hand" && <button className="btn small" onClick={(e) => { e.stopPropagation(); recheckOne(row); }}>Check again</button>}
-                          {v.link && v.status !== "Matched" && v.status !== "Not found" && <> <a className="small" href={v.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Open in QuickBooks</a></>}
+                        <td className="small">{summary(v)}
+                          {(v.final?.startsWith("Failed") || v.final === "Tax to enter by hand" || v.blockers.length > 0 || v.issues.length > 0 || !!v.reason) &&
+                            <button type="button" className="link receipt-details" onClick={() => setOpen(open === key(row) ? null : key(row))}>{open === key(row) ? "Hide details" : "View details"}</button>}
                         </td>
+                        {showActions && <td className="nowrap">
+                          {v.status === "Needs fix" && !v.final && <><button className="btn small" disabled={!canFix || working} onClick={() => fixOne(row)}>Fix</button> <button className="btn small ghost" disabled={working} onClick={() => skipOne(row, true)}>Skip</button></>}
+                          {v.final === "Skipped" && <button className="btn small ghost" onClick={() => skipOne(row, false)}>Undo skip</button>}
+                          {(v.final?.startsWith("Failed") || v.final === "Tax to enter by hand") && <button className="btn small" disabled={working} onClick={() => recheckOne(row)}>Check again</button>}
+                        </td>}
                       </>}
                       detail={<div>
                         {v.error && <div className="alert">{v.error}</div>}
                         {v.message && <p className="small">{v.message}</p>}
                         {v.reason && <p className="small"><b>Reason:</b> {v.reason}</p>}
+                        {v.taxToEnter !== undefined && v.link && <p className="small">Open QuickBooks, choose <strong>See the math → Edit tax manually</strong>, enter <strong>{money(v.taxToEnter)}</strong>, reason Other, Apply override, save, then select Check again. <a href={v.link} target="_blank" rel="noreferrer">Open receipt</a></p>}
                         {v.blockers.length > 0 && <><b>Needs a person because</b><ul>{v.blockers.map((b, i) => <li key={i}>{b}</li>)}</ul></>}
                         {v.issues.length > 0 && <><b>Differences</b><ul>{v.issues.map((i, n) => <li key={n}>{i.field}: File {i.file}, QuickBooks {i.qbo}. {i.note}{i.auto ? "" : " (manual)"}</li>)}</ul></>}
                         {v.after && <p className="small">After saving: QuickBooks total {money(v.after.qboTotal)}, tax {money(v.after.qboTax)}, TaxDiff {money(v.after.taxDiff)}.</p>}
                       </div>} />
                   ) : null)}
                 </tbody>
-              </table>
+              </table></div>
   );
 
   return (
@@ -206,64 +224,53 @@ export default function Home() {
       {st?.connected && !st.writesAllowed && <div className="note">Read-only: changes to this QuickBooks company are switched off. You can still run checks.</div>}
 
       <section className="card">
-        <h2><b>1</b> Upload the settlement file</h2>
+        <h2>Upload settlement</h2>
         <label className={"drop" + (busy ? " busy" : "")}>
-          {busy || <>Drop the settlement file here (Authorize.net download or the AuthorizeNet_…_output workbook) or <u>choose a file</u></>}
-          <input type="file" hidden accept=".xlsx,.xls,.csv" disabled={!!busy || !st?.connected} onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+          {busy || <><strong>{read ? fileName : "Choose a settlement file"}</strong><span>{read ? "Click to replace the file" : "Authorize.net workbook or CSV"}</span></>}
+          <input type="file" hidden accept=".xlsx,.xls,.csv" disabled={!!busy || working || !st?.connected} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void upload(file); }} />
         </label>
         {!st?.connected && <p className="small muted">Connect to QuickBooks first.</p>}
         {read && (
           <>
-            <div className="tiles" style={{ marginTop: 14 }}>
-              <div><span>To check</span><strong>{read.rows.length}</strong></div>
-              <div><span>Sales receipts</span><strong>{read.rows.filter((r) => r.type === "sale").length}</strong></div>
-              <div><span>Refunds</span><strong>{read.rows.filter((r) => r.type === "refund").length}</strong></div>
-              <div><span>Skipped</span><strong>{read.skipped.length}</strong></div>
-            </div>
-            <p className="small muted">Skipped rows are not settled sales or credits: {Object.entries(read.counts).filter(([k]) => k !== "Settled Successfully" && k !== "Credited").map(([k, v]) => `${v} ${k}`).join(", ") || "none"}.</p>
+            <p className="upload-counts">{read.rows.length} receipts · {read.rows.filter((r) => r.type === "refund").length} refunds{read.skipped.length ? ` · ${read.skipped.length} skipped` : ""}</p>
             {read.problems.map((p, i) => <div key={i} className="note">{p}</div>)}
-            {read.missingInQbo.length > 0 && <div className="alert">{read.missingInQbo.length} order(s) are not in QuickBooks. <button className="link" onClick={() => setPopup(true)}>See the list</button></div>}
+            {read.missingInQbo.length > 0 && <button className="link" onClick={() => setPopup(true)}>{read.missingInQbo.length} order(s) not in QuickBooks – see the list</button>}
+            <div className="upload-actions">
+              <button className="btn" disabled={working || !read.rows.length} onClick={runChecks}>{checked ? "Run check again" : "Run check"}</button>
+            </div>
           </>
         )}
       </section>
 
-      {read && read.rows.length > 0 && (
-        <section className="card">
-          <h2><b>2</b> Check against QuickBooks <span className="muted small">(nothing is changed)</span></h2>
-          <div className="row-actions">
-            <button className="btn small" disabled={!!progress} onClick={runChecks}>{Object.keys(res).length ? "Run the check again" : "Run the check"}</button>
-            {progress && <button className="btn small ghost" onClick={() => (cancel.current = true)}>Stop</button>}
-            <button className="btn small ghost" disabled={!Object.keys(res).length} onClick={report}>Download output file (Excel)</button>
-            <button className="btn small ghost" disabled={!Object.keys(res).length} onClick={needsPerson}>Download list for a person (CSV)</button>
+      {(checked > 0 || progress) && (
+        <section className="card reconciliation-results">
+          <div className="section-heading">
+            <h2>Check against QuickBooks</h2>
+            {needFix > 0 && <button className="btn" disabled={!canFix || working} onClick={fixAll}>Fix all ({needFix})</button>}
           </div>
-          {progress && <><div className="bar"><i style={{ width: `${(progress.done / progress.total) * 100}%` }} /></div><p className="small muted">{progress.label}: {progress.done} of {progress.total}</p></>}
-          {Object.keys(res).length > 0 && (
-            <>
-              <div className="filters">
-                {["All", ...Object.keys(counts)].map((f) => <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>{f}{f !== "All" ? ` (${counts[f]})` : ""}</button>)}
+          <nav aria-label="Reconciliation results" className="result-tabs">
+            {tabs.map((name) => <button key={name} aria-current={activeTab === name ? "page" : undefined} disabled={working} onClick={() => { setTab(name); setOpen(null); }}>
+              {name}{tabCounts[name] !== null && <span>{tabCounts[name]}</span>}
+            </button>)}
+          </nav>
+          {progress && <div className="run-progress">
+            <div role="progressbar" className="bar"><i style={{ width: `${(progress.done / progress.total) * 100}%` }} /></div>
+            <div className="section-heading"><p className="small muted">{progress.label} · {progress.done} of {progress.total}</p><button className="link" onClick={() => { cancel.current = true; }}>Stop after current receipt</button></div>
+          </div>}
+          {activeTab === "Download" ? (
+            <div className="download-panel">
+              <h3>Download results</h3>
+              <p>{corrected} corrected · {matched} matched · {failed + review + needFix} unresolved</p>
+              <div className="row-actions">
+                <button className="btn" disabled={working} onClick={report}>Download output file (Excel)</button>
+                {failed + review + needFix > 0 && <button className="btn ghost" disabled={working} onClick={needsPerson}>Download list for a person (CSV)</button>}
               </div>
-              {(["tax", "other", "rest"] as const).map((sec) => {
-                const items = shown.filter((x) => x.v && sectionOf(x.v) === sec);
-                if (!items.length) return null;
-                const head = sec === "tax" ? ["Tax differences", "Only the tax is different. The fix changes the QuickBooks tax to the file's tax (and the total follows)."]
-                  : sec === "other" ? ["Amount differs (not only tax)", "The difference is more than tax, so nothing is changed automatically. Review these by hand."]
-                  : ["Matched, needs review, or not found", "No automatic fix for these."];
-                return (<div key={sec} className="sect"><h3>{head[0]} <span className="muted small">({items.length})</span></h3><p className="small muted">{head[1]}</p>{renderTable(items)}</div>);
-              })}
-            </>
+            </div>
+          ) : (
+            groups[activeTab].length ? renderTable(groups[activeTab], activeTab !== "Matched" && activeTab !== "Corrected") : !working && <p className="empty-state">No receipts in {activeTab.toLowerCase()}.</p>
           )}
         </section>
       )}
-
-      {needFix > 0 && (
-        <section className="card">
-          <h2><b>3</b> Apply the fixes</h2>
-          <p className="small">{needFix} receipt(s) have a planned fix. Each is re-checked, saved, re-read from QuickBooks and compared with the file again. If it does not match, the receipt is put back. Rows that need a person are never changed.</p>
-          <button className="btn" disabled={!canFix || !!progress} onClick={fixAll}>Fix all {needFix} that are ready</button>
-          {!canFix && <p className="small muted">Changes are switched off for this QuickBooks company.</p>}
-        </section>
-      )}
-
 
       {popup && read && (
         <div className="modal-bg" onClick={() => setPopup(false)}>
@@ -280,12 +287,6 @@ export default function Home() {
   );
 }
 
-function sectionOf(v: Result): "tax" | "other" | "rest" {
-  const tax = v.issues.some((i) => i.field === "Tax"), other = v.issues.some((i) => i.field !== "Tax");
-  if (v.status === "Matched" || v.status === "Not found") return "rest";
-  if (other) return "other";
-  return tax ? "tax" : "rest";
-}
 function summary(v: Result) {
   if (v.final === "Corrected, verified") return "Saved and verified";
   if (v.final && v.final.startsWith("Failed") && v.message) return v.message;
@@ -298,6 +299,6 @@ function summary(v: Result) {
   return (v.plan.untaxShipping ? `Make ${v.plan.untaxShipping.name} non-taxable.` : "Override the tax amount.") + amt;
 }
 
-function Fragment2({ cells, detail, open, onToggle }: { cells: React.ReactNode; detail: React.ReactNode; open: boolean; onToggle: () => void }) {
-  return (<><tr onClick={onToggle} style={{ cursor: "pointer" }}>{cells}</tr>{open && <tr className="detail"><td colSpan={10}>{detail}</td></tr>}</>);
+function Fragment2({ cells, detail, open, columns }: { cells: React.ReactNode; detail: React.ReactNode; open: boolean; columns: number }) {
+  return (<><tr>{cells}</tr>{open && <tr className="detail"><td colSpan={columns}>{detail}</td></tr>}</>);
 }

@@ -271,6 +271,25 @@ export async function recalc(kind: Kind, id: string, wholeTax = false): Promise<
   await api(PATH[kind], { Id: id, SyncToken: cur.syncToken, sparse: true, Line: lines, ...(wholeTax ? { ShippingTaxIncludedInTotalTax: true } : {}) });
 }
 
+/** Save only the total tax, as a plain TotalTax with the receipt's tax code (no lines, no per-line override) and read the receipt back.
+ *  includeShipping true: the amount is the whole tax. false: the amount is the item tax and QuickBooks adds the shipping tax on top. */
+export async function setTotalTax(kind: Kind, id: string, total: number, includeShipping: boolean): Promise<QDoc> {
+  assertWritable();
+  const cur = await reread(kind, id);
+  const code = cur.raw.TxnTaxDetail?.TxnTaxCodeRef;
+  await api(PATH[kind], { Id: id, SyncToken: cur.syncToken, sparse: true, ShippingTaxIncludedInTotalTax: includeShipping,
+    TxnTaxDetail: { ...(code ? { TxnTaxCodeRef: code } : {}), TotalTax: round2(total) } });
+  return reread(kind, id);
+}
+
+/** When QuickBooks adds its shipping tax on top of what was sent, read how much it added and send the amount reduced by that. */
+export async function setTotalTaxAdaptive(kind: Kind, id: string, total: number): Promise<QDoc> {
+  let cur = await setTotalTax(kind, id, total, false);
+  const extra = round2(cur.tax - total);
+  if (extra > 0.005 && extra < total) cur = await setTotalTax(kind, id, round2(total - extra), false);
+  return cur;
+}
+
 /** Spread a new total tax over the receipt's tax lines (in proportion to what each holds) and record the difference on each line as the
  *  override amount, which is what the QuickBooks screen stores when tax is overridden with "See the math". Pure: easy to test. */
 export function retargetTax(td: any, target: number): any {
