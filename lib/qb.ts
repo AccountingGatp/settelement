@@ -145,6 +145,8 @@ export type QLine = { kind: "item" | "discount" | "subtotal" | "other"; itemId: 
 export type QDoc = {
   kind: Kind; id: string; syncToken: string; docNumber: string; total: number; tax: number;
   lines: QLine[]; inDeposit: boolean; customer: string; raw: any;
+  /** What the QuickBooks screen shows: the receipt's own lines plus its tax lines. Differs from `total` when the stored total and tax lines disagree. */
+  screenTotal: number; taxLinesSum: number;
 };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -160,11 +162,16 @@ function view(kind: Kind, raw: any): QDoc {
       amount: Number(l.Amount || 0), taxCode: d.TaxCodeRef?.value || "",
     };
   });
+  const taxLines: any[] = Array.isArray(raw.TxnTaxDetail?.TaxLine) ? raw.TxnTaxDetail.TaxLine : [];
+  const taxLinesSum = round2(taxLines.reduce((a, l) => a + Number(l.Amount || 0), 0));
+  const net = lines.reduce((a, l) => (l.kind === "item" || l.kind === "other" ? a + l.amount : l.kind === "discount" ? a - l.amount : a), 0);
+  const inclusive = raw.GlobalTaxCalculation === "TaxInclusive";
+  const screenTotal = taxLines.length && !inclusive ? round2(net + taxLinesSum) : round2(Number(raw.TotalAmt || 0));
   const dep = (raw.LinkedTxn || []).some((t: any) => t.TxnType === "Deposit");
   return {
     kind, id: raw.Id, syncToken: raw.SyncToken, docNumber: raw.DocNumber || "",
     total: round2(Number(raw.TotalAmt || 0)), tax: round2(Number(raw.TxnTaxDetail?.TotalTax || 0)),
-    lines, inDeposit: dep, customer: raw.CustomerRef?.name || "", raw,
+    lines, inDeposit: dep, customer: raw.CustomerRef?.name || "", raw, screenTotal, taxLinesSum,
   };
 }
 

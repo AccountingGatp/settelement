@@ -13,7 +13,7 @@ const row = (order: string, amount: number, fileTax: number, type: "sale" | "ref
 const line = (name: string, amount: number, taxCode = "TAX"): QLine => ({ kind: "item", itemId: name === "Shipping" ? "9" : "1", name, qty: 1, rate: amount, amount, taxCode });
 function doc(order: string, lines: QLine[], tax: number, kind: "sale" | "refund" = "sale"): QDoc {
   const total = Math.round((lines.reduce((t, l) => t + l.amount, 0) + tax) * 100) / 100;
-  return { kind, id: "q" + order, syncToken: "0", docNumber: "Woo Order#" + order, total, tax, lines, inDeposit: false, customer: "Some One", raw: {} };
+  return { kind, id: "q" + order, syncToken: "0", docNumber: "Woo Order#" + order, total, tax, lines, inDeposit: false, customer: "Some One", raw: {}, screenTotal: total, taxLinesSum: tax };
 }
 
 assert.equal(scenarioOf(11.88, 11.88), "C");
@@ -34,7 +34,7 @@ assert.equal(scenarioOf(5, 0), "D");
   assert.deepEqual(v.plan.tax, { mode: "set", total: 4.05 }); assert.equal(v.plan.untaxShipping?.name, "Shipping"); }
 
 // B: real 85153 shape: discount line, shipping is QuickBooks's shipping field with no tax code, surplus tax 0.91 = tax on shipping
-{ const q: QDoc = { kind: "sale", id: "q85153", syncToken: "0", docNumber: "Woo Order#85153", total: 108.47, tax: 7.24, inDeposit: false, customer: "X", raw: {}, lines: [line("Gas Money", 47.49), line("Orange", 47.49), { kind: "discount", itemId: "", name: "Discount", qty: 0, rate: 0, amount: 4.74, taxCode: "" }, { kind: "item", itemId: "SHIPPING_ITEM_ID", name: "Shipping", qty: 1, rate: 10.99, amount: 10.99, taxCode: "" }] };
+{ const q: QDoc = { kind: "sale", id: "q85153", syncToken: "0", docNumber: "Woo Order#85153", total: 108.47, tax: 7.24, inDeposit: false, customer: "X", raw: {}, screenTotal: 108.47, taxLinesSum: 7.24, lines: [line("Gas Money", 47.49), line("Orange", 47.49), { kind: "discount", itemId: "", name: "Discount", qty: 0, rate: 0, amount: 4.74, taxCode: "" }, { kind: "item", itemId: "SHIPPING_ITEM_ID", name: "Shipping", qty: 1, rate: 10.99, amount: 10.99, taxCode: "" }] };
   const v = reconcile(row("85153", 107.56, 6.33), q);
   assert.equal(v.status, "Needs fix"); assert.equal(v.plan.untaxShipping?.itemId, "SHIPPING_ITEM_ID"); }
 
@@ -102,3 +102,10 @@ assert.match(explainFailure(null, { taxStillWrong: true }), /did not take/);
     console.log(`parsed ${s.rows.length} rows from ${f}`);
   } else console.log("(skipped parser test: set OUT_0908)");
 })();
+
+// The stored total says 35.29 but the receipt's own lines add up to 35.28: the screen is what counts, so this is not a match.
+{ const d = doc("88331", [line("Item", 32.67)], 2.62);
+  const off: QDoc = { ...d, screenTotal: 35.28, taxLinesSum: 2.61 };
+  const v = reconcile({ order: "88331", type: "sale", amount: 35.29, fileTax: 2.62, fileFreight: 0, txnId: "t", customer: "c" } as any, off);
+  assert.equal(v.status, "Needs fix"); assert.equal(v.totalDiff, 0.01); assert.equal(v.taxDiff, 0.01); }
+console.log("screen-total test passed");

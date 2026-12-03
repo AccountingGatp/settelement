@@ -4,7 +4,7 @@
 import type { QDoc } from "./qb";
 import type { Row } from "./settlement";
 
-export const TOL = 0.01;
+export const TOL = 0; // exact to the cent: a one-cent difference is a difference
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const near = (a: number, b: number, t = TOL) => Math.abs(a - b) <= t + 1e-9;
 
@@ -52,6 +52,12 @@ export function reconcile(row: Row, q: QDoc | null): Verdict {
     v.status = "Not found";
     v.blockers.push(`${row.type === "sale" ? "Sales receipt" : "Refund receipt"} not found in QuickBooks. Nothing was changed; review by hand.`);
     return v;
+  }
+  // The API's stored total can differ by a cent from what the QuickBooks screen shows (the receipt's lines plus its tax lines).
+  // The screen figures are what the books really show, so those are compared with the file.
+  if (Math.abs(q.screenTotal - q.total) >= 0.005 || Math.abs(q.taxLinesSum - q.tax) >= 0.005) {
+    v.notes.push(`QuickBooks stores total ${q.total.toFixed(2)} / tax ${q.tax.toFixed(2)} but its own lines add up to total ${q.screenTotal.toFixed(2)} / tax ${q.taxLinesSum.toFixed(2)}.`);
+    q = { ...q, total: q.screenTotal, tax: q.taxLinesSum };
   }
   v.qboCustomer = q.customer; // the customer name QuickBooks holds; the output file's "Received From" uses it
   v.qboTotal = q.total; v.qboTax = q.tax; v.inDeposit = q.inDeposit;
