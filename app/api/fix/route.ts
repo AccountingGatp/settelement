@@ -2,7 +2,7 @@
 // the receipt is saved, re-read from QuickBooks and compared with the file again. If it does not match, the receipt is put back.
 import { handler } from "@/lib/route";
 import { checkRow, parseRow } from "@/lib/run";
-import { applyFix, assertWritable, overrideTax, recalc, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, type FixPlan } from "@/lib/qb";
+import { applyFix, assertWritable, overrideTax, recalc, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, detachFromDeposit, putBack, type FixPlan } from "@/lib/qb";
 import { reconcile, verified } from "@/lib/recon";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -12,9 +12,33 @@ export const POST = handler(async (req: Request) => {
   const row = parseRow(await req.json());
   const { verdict: before, doc } = await checkRow(row);
   if (before.status !== "Needs fix" || !doc || !before.plan.tax) return { before, after: before, verified: false, applied: false, message: `Nothing was changed: status is “${before.status}”.` };
+  if (!doc.inDeposit) return fixReceipt(row, before, doc);
+
+  // On a bank deposit: take it off, fix it, put it back on the same deposit, and check the deposit each time.
+  const target0 = before.plan.tax, taxToEnter0 = target0.mode === "set" ? target0.total : undefined, link0 = qbLink(row.type, doc.id);
+  if (process.env.ALLOW_DEPOSIT_EDITS === "no")
+    return { before, after: before, verified: false, applied: false, manualTax: taxToEnter0 !== undefined, taxToEnter: taxToEnter0, link: link0, tried: [], message: "This receipt is on a bank deposit and deposit changes are switched off, so nothing was changed." };
+  let hold;
+  try { hold = await detachFromDeposit(row.type, doc); }
+  catch (e) { return { before, after: before, verified: false, applied: false, link: link0, tried: [], message: `Nothing was changed. The receipt is on a bank deposit and could not be moved off it: ${e instanceof Error ? e.message : String(e)}` }; }
+  let result: any, failure = "";
+  try { result = await fixReceipt(row, before, doc); } catch (e) { failure = e instanceof Error ? e.message : String(e); }
+  try {
+    const now = await reread(row.type, doc.id);
+    await putBack(row.type, doc.id, hold, now.total);
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    return { before, after: before, verified: false, applied: true, rolledBack: false, rollbackError: why, link: link0, tried: result?.tried || [],
+      message: `ATTENTION: the receipt was changed but could not be put back on its deposit (${why}). In QuickBooks open deposit ${hold.depositId} and add receipt ${row.order} back (amount ${hold.oldAmount.toFixed(2)} before the fix). Nothing else was changed.` };
+  }
+  if (failure) throw new Error(failure);
+  return { ...result, message: `${result.message} The receipt was taken off its deposit and put back on the same deposit, and the deposit was checked.` };
+});
+
+async function fixReceipt(row: ReturnType<typeof parseRow>, before: Awaited<ReturnType<typeof checkRow>>["verdict"], doc: NonNullable<Awaited<ReturnType<typeof checkRow>>["doc"]>): Promise<any> {
 
   const link = qbLink(row.type, doc.id);
-  const target = before.plan.tax;
+  const target = before.plan.tax!;
   const taxToEnter = target.mode === "set" ? target.total : undefined;
   // Ways to reach the file's tax, in order. The first one that verifies wins; a failed one is undone before the next is tried.
   //  remove: all lines non-taxable.  untax: the shipping line non-taxable.  override: the exact amount, as the "See the math" screen stores it.
@@ -63,4 +87,4 @@ export const POST = handler(async (req: Request) => {
     return { before, after: before, verified: false, applied: false, manualTax: true, taxToEnter, reason: lastReason, rolledBack: wrote, link,
       tried, message: `QuickBooks would not take this tax through the API (${lastReason}; ${tried.join("; ")}). Nothing was left changed. Open the receipt, choose Edit sales tax, enter ${taxToEnter!.toFixed(2)}, Apply override, Save. Then check this row again.` };
   return { before, after: before, verified: false, applied: false, refused: true, reason: lastReason, rolledBack: wrote, link, tried, message: `Not fixed: ${lastReason}${wrote ? " The receipt was put back to how it was." : " Nothing was changed."}` };
-});
+}

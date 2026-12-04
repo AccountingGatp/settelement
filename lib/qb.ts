@@ -335,6 +335,60 @@ export async function overrideTax(kind: Kind, id: string, target: number): Promi
   return cur;
 }
 
+// ---------------------------------------------------------------- receipts that sit on a bank deposit
+// QuickBooks refuses to change a receipt that is on a deposit ("you must edit the deposit it appears on and remove it first").
+// So the receipt is taken off its deposit, fixed, and put back on the same deposit, with every stage checked by re-reading.
+const TXN_TYPE: Record<Kind, string> = { sale: "SalesReceipt", refund: "RefundReceipt" };
+export type DepositHold = { depositId: string; original: any; line: any; index: number; oldAmount: number };
+
+const linksReceipt = (l: any, kind: Kind, id: string) => (l.LinkedTxn || []).some((t: any) => t.TxnId === id && t.TxnType === TXN_TYPE[kind]);
+async function getDeposit(id: string): Promise<any> { return (await api(`deposit/${id}`)).Deposit; }
+async function saveDeposit(dep: any, lines: any[]): Promise<any> {
+  const body = { ...dep, Line: lines }; delete body.TotalAmt; delete body.MetaData;
+  return (await api("deposit", body)).Deposit;
+}
+
+/** Take the receipt off its deposit. Returns what is needed to put it back, or throws without having changed anything. */
+export async function detachFromDeposit(kind: Kind, doc: QDoc): Promise<DepositHold> {
+  assertWritable();
+  const links = (doc.raw.LinkedTxn || []).filter((t: any) => t.TxnType === "Deposit");
+  if (links.length !== 1) throw new Error(`The receipt is on ${links.length} deposits, so it cannot be moved automatically.`);
+  const dep = await getDeposit(String(links[0].TxnId));
+  const lines: any[] = dep.Line || [];
+  const index = lines.findIndex((l) => linksReceipt(l, kind, doc.id));
+  if (index < 0 || lines.filter((l) => linksReceipt(l, kind, doc.id)).length !== 1) throw new Error("Could not find this receipt's own line on its deposit.");
+  const line = lines[index];
+  if ((line.LinkedTxn || []).length !== 1) throw new Error("The deposit line holds more than one transaction, so it cannot be moved automatically.");
+  const hold: DepositHold = { depositId: String(dep.Id), original: JSON.parse(JSON.stringify(dep)), line: JSON.parse(JSON.stringify(line)), index, oldAmount: Number(line.Amount) };
+  const after = await saveDeposit(dep, lines.filter((_, i) => i !== index));
+  const check = await getDeposit(hold.depositId);
+  const expected = round2(Number(hold.original.TotalAmt) - hold.oldAmount);
+  if ((check.Line || []).some((l: any) => linksReceipt(l, kind, doc.id)) || Math.abs(Number(check.TotalAmt) - expected) > 0.005) {
+    await putBack(kind, doc.id, hold, hold.oldAmount).catch(() => {});
+    throw new Error(`The deposit did not change as expected (total ${check.TotalAmt}, expected ${expected}). It was put back.`);
+  }
+  void after;
+  return hold;
+}
+
+/** Put the receipt back on its deposit with the receipt's current total, and check the deposit's total and lines. */
+export async function putBack(kind: Kind, id: string, hold: DepositHold, receiptTotal: number): Promise<void> {
+  assertWritable();
+  const dep = await getDeposit(hold.depositId);
+  const lines: any[] = (dep.Line || []).filter((l: any) => !linksReceipt(l, kind, id));
+  const sign = hold.oldAmount < 0 ? -1 : 1;
+  const line = JSON.parse(JSON.stringify(hold.line)); delete line.Id;
+  line.Amount = round2(sign * Math.abs(receiptTotal));
+  line.LinkedTxn = [{ TxnId: id, TxnType: TXN_TYPE[kind], TxnLineId: hold.line.LinkedTxn?.[0]?.TxnLineId ?? "0" }];
+  lines.splice(Math.min(hold.index, lines.length), 0, line);
+  await saveDeposit(dep, lines);
+  const check = await getDeposit(hold.depositId);
+  const expected = round2(Number(hold.original.TotalAmt) - hold.oldAmount + line.Amount);
+  const here = (check.Line || []).filter((l: any) => linksReceipt(l, kind, id));
+  if (here.length !== 1 || Math.abs(Number(here[0].Amount) - line.Amount) > 0.005 || Math.abs(Number(check.TotalAmt) - expected) > 0.005 || (check.Line || []).length !== (hold.original.Line || []).length)
+    throw new Error(`After putting the receipt back, deposit ${hold.depositId} shows total ${check.TotalAmt} (expected ${expected}) and ${(check.Line || []).length} lines (expected ${(hold.original.Line || []).length}).`);
+}
+
 // ---------------------------------------------------------------- rollback and failure reasons
 /** Put a receipt back to what it was before a fix: its original lines, then its original total tax (worked out the same way as an override,
  *  so a tax that was overridden before stays as it was). Returns the receipt as re-read. */
