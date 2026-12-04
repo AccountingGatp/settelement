@@ -6,7 +6,9 @@ export const dynamic = "force-dynamic";
 export const GET = handler(async (req: Request) => {
   const order = new URL(req.url).searchParams.get("order") || "";
   if (!/^\d+$/.test(order)) throw new Error("Add ?order=<order number> to the address.");
-  const d = await findDoc("sale", order);
+  // the app's number prefix setting may differ from the books, so try the usual ones
+  let d = null;
+  for (const prefix of [undefined, "Woo Order#", "Woo Order #", "Order#", ""]) { d = await findDoc("sale", order, prefix); if (d) break; }
   if (!d) throw new Error("Receipt not found.");
   const r = d.raw;
   return {

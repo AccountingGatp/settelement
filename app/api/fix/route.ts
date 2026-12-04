@@ -43,12 +43,12 @@ export const POST = handler(async (req: Request) => {
       else if (step.override) { await overrideTax(row.type, doc.id, target.mode === "set" ? target.total : 0); wrote = true; }
       else { await applyFix(cur, step.plan!); wrote = true; await recalc(row.type, doc.id, step.plan?.tax?.mode === "set"); }
     }
-    catch (e) { lastReason = explainFailure(e); continue; } // QuickBooks refused: nothing was written
+    catch (e) { lastReason = explainFailure(e); tried.push(`${step.name}: QuickBooks refused it (${e instanceof Error ? e.message : String(e)})`); try { const r = await reread(row.type, doc.id); if (Math.abs(r.total - doc.total) > 0.005 || Math.abs(r.tax - doc.tax) > 0.005 || r.syncToken !== doc.syncToken) { cur = await restore(row.type, doc.id, original); } } catch { /* the next step re-reads */ } continue; } // QuickBooks refused: nothing was written
     const again = await reread(row.type, doc.id);
     const after = reconcile(row, again);
     if (verified(after)) return { before, after, verified: true, applied: true, link, message: "Saved and verified: QuickBooks tax and total now match the file." };
     lastReason = explainFailure(null, { taxStillWrong: Math.abs(after.taxDiff) > 0.01, totalStillWrong: Math.abs(after.totalDiff) > 0.005 });
-    tried.push(`${step.name}: QuickBooks showed tax ${again.tax.toFixed(2)}, total ${again.total.toFixed(2)} (needed ${after.fileTax.toFixed(2)} and ${after.settle.toFixed(2)})`);
+    tried.push(`${step.name}: QuickBooks showed tax ${again.tax.toFixed(2)}, total ${again.total.toFixed(2)} (needed ${after.fileTax.toFixed(2)} and ${after.settle.toFixed(2)}); its own tax lines add to ${again.taxLinesSum.toFixed(2)}, lines plus tax = ${again.screenTotal.toFixed(2)}`);
     try { // put the receipt back and check that it really is back
       cur = await restore(row.type, doc.id, original);
       rolledBack = Math.abs(cur.total - doc.total) < 0.005 && Math.abs(cur.tax - doc.tax) < 0.005;

@@ -15,14 +15,14 @@ export type Status = "Matched" | "Needs fix" | "Pending review" | "Not found";
 export type Scenario = "A" | "B" | "C" | "D" | "-";
 
 export type Verdict = {
-  order: string; type: "sale" | "refund"; customer: string; date?: string; depositNo?: string; receivedFrom?: string; qboCustomer?: string; link?: string; taxToEnter?: number; status: Status; scenario: Scenario;
+  order: string; type: "sale" | "refund"; customer: string; date?: string; depositNo?: string; receivedFrom?: string; qboCustomer?: string; link?: string; taxToEnter?: number; status: Status; scenario: Scenario; sezzle?: { fees: number; net: number; account: string };
   settle: number; fileTax: number; qboTotal: number; qboTax: number;
   taxDiff: number; totalDiff: number; inDeposit: boolean;
   issues: Issue[]; plan: Plan; blockers: string[]; notes: string[];
 };
 
 const blank = (row: Row): Verdict => ({
-  order: row.order, type: row.type, customer: row.customer, date: row.date, depositNo: row.depositNo, receivedFrom: row.receivedFrom, status: "Pending review", scenario: "-",
+  order: row.order, type: row.type, customer: row.customer, date: row.date, depositNo: row.depositNo, receivedFrom: row.receivedFrom, sezzle: row.sezzle, status: "Pending review", scenario: "-",
   settle: Math.abs(row.amount), fileTax: Math.abs(row.fileTax || 0), qboTotal: 0, qboTax: 0, taxDiff: 0, totalDiff: 0, inDeposit: false,
   issues: [], plan: {}, blockers: [], notes: [],
 });

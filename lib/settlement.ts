@@ -1,7 +1,7 @@
 // Reads the Authorize.net settlement download (xlsx/csv) and keeps only settled sales and credited refunds.
 import * as XLSX from "xlsx";
 
-export type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string; prefix?: string };
+export type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string; prefix?: string; sezzle?: { fees: number; net: number; account: string } };
 export type Skipped = { txnId: string; order: string; status: string; amount: number; reason: string };
 export type Settlement = { rows: Row[]; skipped: Skipped[]; problems: string[]; counts: Record<string, number> };
 
@@ -27,24 +27,38 @@ function parseOutputSheet(data: Record<string, unknown>[]): Settlement {
     if (!order) continue;
     const t = String(d["Linked Transaction Type"] || "").toLowerCase();
     const type: "sale" | "refund" = /refund|credit/.test(t) || /refund/i.test(link) ? "refund" : "sale";
-    const amount = num(d["File Amount"] !== "" && d["File Amount"] != null ? d["File Amount"] : d["Line Amount"]);
+    // Sezzle sheets: QuickBooks holds the gross payout (the order total); "File Amount" there is the payout after Sezzle's fees.
+    const isSezzle = "Gross Payout Amount" in d;
+    const amount = isSezzle ? num(d["Gross Payout Amount"] !== "" ? d["Gross Payout Amount"] : d["Line Amount"])
+      : num(d["File Amount"] !== "" && d["File Amount"] != null ? d["File Amount"] : d["Line Amount"]);
     const k = `${type}:${order}:${amount}`;
     if (seen.has(k)) { problems.push(`Order ${order} appears more than once with the same ${type} amount (${amount.toFixed(2)}). Check the file.`); continue; }
     seen.add(k);
     rows.push({ order, type, amount: type === "refund" ? -Math.abs(amount) : amount, fileTax: num(d["Order Total Tax Amount"]), fileFreight: 0, txnId: String(d["Deposit No"] || ""), customer: String(d["Received From"] || "").replace(/\s*\(.*\)\s*$/, ""),
-      date: String(d["Date"] || ""), depositNo: String(d["Deposit No"] || ""), receivedFrom: String(d["Received From"] || "") });
+      date: String(d["Date"] || d["Date1"] || ""), depositNo: String(d["Deposit No"] || ""), receivedFrom: String(d["Received From"] || ""),
+      ...(isSezzle ? { sezzle: { fees: num(d["Total Fees"]), net: num(d["File Amount"]), account: String(d["Deposit To Account"] || "Sezzle Clearing Account") } } : {}) });
   }
   return { rows, skipped: [], problems, counts: { "Rows in the output workbook": rows.length } };
 }
 
 export function parseSettlement(buf: ArrayBuffer): Settlement {
   const wb = XLSX.read(buf, { type: "array" });
-  const sheetRows = (name: string) => XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[name], { defval: "", raw: false });
+  const sheetRows = (name: string) => {
+    // the header row is the first row that holds the order-number column (some sheets start with an empty row)
+    const grid = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, defval: "", raw: false });
+    const at = grid.findIndex((r) => r.some((c) => String(c).trim() === "Linked Transaction Number"));
+    return XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[name], { defval: "", raw: false, ...(at > 0 ? { range: at } : {}) });
+  };
   // output workbook: use its "main" sheet (or the first sheet that has the columns)
   for (const name of ["main", ...wb.SheetNames]) {
     if (!wb.Sheets[name]) continue;
     const r = sheetRows(name);
-    if (r.length && "Linked Transaction Number" in r[0] && ("File Amount" in r[0] || "Line Amount" in r[0])) return parseOutputSheet(r);
+    if (r.length && "Linked Transaction Number" in r[0] && ("File Amount" in r[0] || "Line Amount" in r[0])) {
+      if (!("Gross Payout Amount" in r[0])) return parseOutputSheet(r);
+      // a Sezzle workbook has one sheet per payout day: read them all
+      const all = wb.SheetNames.map(sheetRows).filter((x) => x.length && "Gross Payout Amount" in x[0] && "Linked Transaction Number" in x[0]).flat();
+      return parseOutputSheet(all);
+    }
   }
   const data = sheetRows(wb.SheetNames[0]);
   const problems: string[] = [];
