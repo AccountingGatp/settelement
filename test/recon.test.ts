@@ -74,6 +74,18 @@ assert.equal(detectPrefix(["A1"], new Set(["73102"])), null);
   assert.equal(td.TaxLine[0].Amount, 4.0); // the input is not changed
   assert.throws(() => retargetTax({ TotalTax: 1 }, 2), /no tax line/); }
 
+// receipts that already hold an override (the delta is not returned on read): deltas come from the calculated tax
+{ const td = { TotalTax: 12.74, TaxLine: [{ Amount: 12.74, TaxLineDetail: { TaxPercent: 6, NetAmountTaxable: 163.67 } }] };
+  const t = retargetTax(td, 11.28);
+  assert.equal(t.TaxLine[0].Amount, 11.28); assert.equal(t.TaxLine[0].TaxLineDetail.OverrideDeltaAmount, 1.46); }
+{ const td = { TotalTax: 6.97, TaxLine: [
+    { Amount: 4.23, TaxLineDetail: { TaxPercent: 7, NetAmountTaxable: 49.68 } }, { Amount: 1.67, TaxLineDetail: { TaxPercent: 2.75, NetAmountTaxable: 49.68 } },
+    { Amount: 0.77, TaxLineDetail: { TaxPercent: 7, NetAmountTaxable: 10.99 } }, { Amount: 0.3, TaxLineDetail: { TaxPercent: 2.75, NetAmountTaxable: 10.99 } }] };
+  const t = retargetTax(td, 5.91);
+  const sum = t.TaxLine.reduce((a: number, l: any) => a + l.Amount, 0), delta = t.TaxLine.reduce((a: number, l: any) => a + l.TaxLineDetail.OverrideDeltaAmount, 0);
+  assert.equal(Math.round(sum * 100) / 100, 5.91); assert.equal(t.TotalTax, 5.91);
+  assert.equal(Math.round(delta * 100) / 100, -0.01); } // calculated 5.92, the file wants 5.91
+
 // failure reasons
 assert.match(explainFailure(new Error("Stale object error: syncToken")), /Someone changed/);
 assert.match(explainFailure(null, { taxStillWrong: true }), /did not take/);

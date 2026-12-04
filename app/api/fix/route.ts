@@ -25,8 +25,9 @@ export const POST = handler(async (req: Request) => {
     if (before.plan.untaxShipping) attempts.push({ name: "shipping non-taxable", plan: { untaxItemId: before.plan.untaxShipping.itemId } });
     if (process.env.TAX_OVERRIDE_API !== "no") {
       // plain total tax first (includes shipping tax), then total tax with shipping tax added on top by QuickBooks, then the per-line override
-      attempts.push({ name: "total tax", direct: "whole" }, { name: "total tax, shipping on top", direct: "adaptive" });
+      // the per-line override (calculated tax + a stated difference) is the exact method; the plain total-tax saves are fallbacks
       if (before.scenario !== "D") attempts.push({ name: "tax override", override: true });
+      attempts.push({ name: "total tax", direct: "whole" }, { name: "total tax, shipping on top", direct: "adaptive" });
     }
   }
   if (!attempts.length)

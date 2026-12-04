@@ -41,6 +41,8 @@ export function scenarioOf(fileTax: number, qboTax: number): Scenario {
 function shippingToUntax(q: QDoc, fileTax: number): { itemId: string; name: string } | undefined {
   const ship = q.lines.find((l) => l.kind === "item" && !!l.itemId && l.taxCode !== "NON" && (l.itemId === "SHIPPING_ITEM_ID" || /ship|freight|deliver/i.test(l.name)));
   if (!ship || ship.amount <= TOL) return undefined;
+  // an already-overridden tax is not the natural tax, so removing the shipping tax cannot be expected to land on the file's tax
+  if (q.raw?.TxnTaxDetail?.TaxReviewStatus === "AST_TAX_OVERRIDE") return undefined;
   const surplus = r2(q.tax - fileTax);
   return surplus > TOL && surplus <= ship.amount * 0.2 ? { itemId: ship.itemId, name: ship.name || "Shipping" } : undefined;
 }

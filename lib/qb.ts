@@ -303,14 +303,19 @@ export function retargetTax(td: any, target: number): any {
   const t = JSON.parse(JSON.stringify(td || {}));
   const lines: any[] = Array.isArray(t.TaxLine) ? t.TaxLine : [];
   if (!lines.length) throw new Error("This receipt has no tax line to override. Enter the tax by hand.");
-  const sum = lines.reduce((a, l) => a + Number(l.Amount || 0), 0);
+  // QuickBooks keeps an override as "calculated tax + OverrideDeltaAmount", and does not return the delta when the receipt is read.
+  // So the delta is always worked out from the tax QuickBooks calculates (taxable amount x rate), never from the current (maybe already overridden) amount.
+  const calc = lines.map((l) => {
+    const d = l.TaxLineDetail || {};
+    return typeof d.NetAmountTaxable === "number" && typeof d.TaxPercent === "number" ? round2(d.NetAmountTaxable * d.TaxPercent / 100) : Number(l.Amount || 0);
+  });
+  const sum = calc.reduce((a, c) => a + c, 0);
   let left = target;
   lines.forEach((l, i) => {
-    const old = Number(l.Amount || 0);
-    const n = i === lines.length - 1 ? left : round2(sum > 0 ? (old / sum) * target : target / lines.length);
+    const n = i === lines.length - 1 ? left : round2(sum > 0 ? (calc[i] / sum) * target : target / lines.length);
     left = round2(left - n);
     l.Amount = n;
-    l.TaxLineDetail = { ...(l.TaxLineDetail || {}), OverrideDeltaAmount: round2(Number(l.TaxLineDetail?.OverrideDeltaAmount || 0) + (n - old)) };
+    l.TaxLineDetail = { ...(l.TaxLineDetail || {}), OverrideDeltaAmount: round2(n - calc[i]) };
   });
   t.TotalTax = target;
   return t;
