@@ -1,7 +1,7 @@
 // Reads the Authorize.net settlement download (xlsx/csv) and keeps only settled sales and credited refunds.
 import * as XLSX from "xlsx";
 
-export type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string; prefix?: string; sezzle?: { fees: number; net: number; account: string } };
+export type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number | null; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string; prefix?: string; sezzle?: { fees: number; net: number; account: string } };
 export type Skipped = { txnId: string; order: string; status: string; amount: number; reason: string };
 export type Settlement = { rows: Row[]; skipped: Skipped[]; problems: string[]; counts: Record<string, number> };
 
@@ -34,7 +34,7 @@ function parseOutputSheet(data: Record<string, unknown>[]): Settlement {
     const k = `${type}:${order}:${amount}`;
     if (seen.has(k)) { problems.push(`Order ${order} appears more than once with the same ${type} amount (${amount.toFixed(2)}). Check the file.`); continue; }
     seen.add(k);
-    rows.push({ order, type, amount: type === "refund" ? -Math.abs(amount) : amount, fileTax: num(d["Order Total Tax Amount"]), fileFreight: 0, txnId: String(d["Deposit No"] || ""), customer: String(d["Received From"] || "").replace(/\s*\(.*\)\s*$/, ""),
+    rows.push({ order, type, amount: type === "refund" ? -Math.abs(amount) : amount, fileTax: isSezzle && String(d["Order Total Tax Amount"] ?? "").trim() === "" ? null : num(d["Order Total Tax Amount"]), fileFreight: 0, txnId: String(d["Deposit No"] || ""), customer: String(d["Received From"] || "").replace(/\s*\(.*\)\s*$/, ""),
       date: String(d["Date"] || d["Date1"] || ""), depositNo: String(d["Deposit No"] || ""), receivedFrom: String(d["Received From"] || ""),
       ...(isSezzle ? { sezzle: { fees: num(d["Total Fees"]), net: num(d["File Amount"]), account: String(d["Deposit To Account"] || "Sezzle Clearing Account") } } : {}) });
   }
@@ -56,7 +56,9 @@ export function parseSettlement(buf: ArrayBuffer): Settlement {
     if (r.length && "Linked Transaction Number" in r[0] && ("File Amount" in r[0] || "Line Amount" in r[0])) {
       if (!("Gross Payout Amount" in r[0])) return parseOutputSheet(r);
       // a Sezzle workbook has one sheet per payout day: read them all
-      const all = wb.SheetNames.map(sheetRows).filter((x) => x.length && "Gross Payout Amount" in x[0] && "Linked Transaction Number" in x[0]).flat();
+      // (when the workbook has a combined main sheet, that sheet already holds every day, so only it is read)
+      const names = wb.SheetNames.filter((n) => /^main/i.test(n.trim()));
+      const all = (names.length ? names : wb.SheetNames).map(sheetRows).filter((x) => x.length && "Gross Payout Amount" in x[0] && "Linked Transaction Number" in x[0]).flat();
       return parseOutputSheet(all);
     }
   }

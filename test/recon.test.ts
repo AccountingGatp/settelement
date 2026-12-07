@@ -110,7 +110,7 @@ assert.match(explainFailure(null, { taxStillWrong: true }), /did not take/);
   const f = process.env.OUT_0908;
   if (f && fs.existsSync(f)) {
     const s = parseSettlement(fs.readFileSync(f).buffer.slice(0) as ArrayBuffer);
-    assert.ok(s.rows.length > 0); assert.ok(s.rows.some((r) => r.fileTax > 0));
+    assert.ok(s.rows.length > 0); assert.ok(s.rows.some((r) => (r.fileTax ?? 0) > 0));
     console.log(`parsed ${s.rows.length} rows from ${f}`);
   } else console.log("(skipped parser test: set OUT_0908)");
 })();
@@ -121,3 +121,11 @@ assert.match(explainFailure(null, { taxStillWrong: true }), /did not take/);
   const v = reconcile({ order: "88331", type: "sale", amount: 35.29, fileTax: 2.62, fileFreight: 0, txnId: "t", customer: "c" } as any, off);
   assert.equal(v.status, "Needs fix"); assert.equal(v.totalDiff, 0.01); assert.equal(v.taxDiff, 0.01); }
 console.log("screen-total test passed");
+
+// Sezzle rows without a tax in the file: only the total is checked, nothing is changed
+{ const sz = { fees: 4.68, net: 67.21, account: "Sezzle Clearing Account" };
+  const same = reconcile({ order: "88784", type: "sale", amount: 71.89, fileTax: null, fileFreight: 0, txnId: "t", customer: "c", sezzle: sz } as any, doc("88784", [line("Item", 68.93)], 2.96));
+  assert.equal(same.status, "Matched"); assert.ok(!same.plan.tax);
+  const diff = reconcile({ order: "88784", type: "sale", amount: 70.89, fileTax: null, fileFreight: 0, txnId: "t", customer: "c", sezzle: sz } as any, doc("88784", [line("Item", 68.93)], 2.96));
+  assert.equal(diff.status, "Pending review"); assert.ok(!diff.plan.tax); }
+console.log("sezzle blank tax test passed");

@@ -36,13 +36,13 @@ function addSezzleSheet(wb: ExcelJS.Workbook, name: string, rows: OutRow[], when
     const doc = (v.type === "sale" ? "Woo Order#" : "Woo Refund#") + v.order;
     const row = ws.addRow([
       v.depositNo || "", z.account, v.date || "", v.qboCustomer || v.receivedFrom || v.customer || "", v.type === "sale" ? "SalesReceipt" : "RefundReceipt",
-      f.total ?? "", "USD", doc, v.date || "", f.file, z.net,
+      f.total ?? "", "USD", doc, (v.date || "").replace(/^(\d\d)\/(\d\d)\/(\d{4})$/, "$3-$1-$2"), f.file, z.net,
       f.total == null ? "" : { formula: `F${n}-J${n}`, result: r2(f.total - f.file) },
-      z.fees, f.fileTax, f.qbTax ?? "",
-      f.qbTax == null ? "" : { formula: `N${n}-O${n}`, result: r2(f.fileTax - f.qbTax) },
+      z.fees, v.taxUnknown ? "" : f.fileTax, f.qbTax ?? "",
+      f.qbTax == null || v.taxUnknown ? "" : { formula: `N${n}-O${n}`, result: r2(f.fileTax - f.qbTax) },
     ]);
     [6, 10, 11, 12, 13, 14, 15, 16].forEach((c) => (row.getCell(c).numFmt = NUM));
-    const off = f.total == null || Math.abs(f.total - f.file) > 0.005 || (f.qbTax != null && Math.abs(f.fileTax - f.qbTax) > 0.005);
+    const off = f.total == null || Math.abs(f.total - f.file) > 0.005 || (v.fileTax !== null && f.qbTax != null && Math.abs(f.fileTax - f.qbTax) > 0.005);
     if (off) row.eachCell((c) => (c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE7E7" } }));
   });
 }

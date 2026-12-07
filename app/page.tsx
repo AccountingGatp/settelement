@@ -5,10 +5,10 @@ import { parseSettlement } from "@/lib/settlement";
 type Issue = { field: string; file: string; qbo: string; diff: number; note: string; auto: boolean };
 type Verdict = {
   order: string; type: "sale" | "refund"; customer: string; status: "Matched" | "Needs fix" | "Pending review" | "Not found"; scenario: string;
-  link?: string; settle: number; fileTax: number; qboTotal: number; qboTax: number; taxDiff: number; totalDiff: number; inDeposit: boolean;
+  link?: string; settle: number; fileTax: number | null; qboTotal: number; qboTax: number; taxDiff: number; totalDiff: number; inDeposit: boolean;
   issues: Issue[]; plan: { tax?: { mode: string; total?: number }; untaxShipping?: { name: string }; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number } }; blockers: string[]; notes: string[];
 };
-type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string };
+type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number | null; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string };
 type Result = Verdict & { tried?: string[]; final?: string; after?: Verdict; error?: string; message?: string; reason?: string; rolledBack?: boolean; link?: string; taxToEnter?: number };
 type ReadOut = {
   rows: Row[]; skipped: { txnId: string; order: string; status: string; amount: number; reason: string }[]; problems: string[];
@@ -16,7 +16,7 @@ type ReadOut = {
 };
 type St = { connected: boolean; companyName: string; environment: string; writesAllowed: boolean };
 
-const money = (n: number) => n.toFixed(2);
+const money = (n: number | null) => (n === null ? "–" : n.toFixed(2));
 const key = (r: { type: string; order: string }) => `${r.type}:${r.order}`;
 const chipClass = (s: string) => s.split(/[ ,]/)[0];
 async function post(url: string, body: unknown) {

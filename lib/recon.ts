@@ -15,14 +15,14 @@ export type Status = "Matched" | "Needs fix" | "Pending review" | "Not found";
 export type Scenario = "A" | "B" | "C" | "D" | "-";
 
 export type Verdict = {
-  order: string; type: "sale" | "refund"; customer: string; date?: string; depositNo?: string; receivedFrom?: string; qboCustomer?: string; link?: string; taxToEnter?: number; status: Status; scenario: Scenario; sezzle?: { fees: number; net: number; account: string };
+  order: string; type: "sale" | "refund"; customer: string; date?: string; depositNo?: string; receivedFrom?: string; qboCustomer?: string; link?: string; taxToEnter?: number; status: Status; scenario: Scenario; sezzle?: { fees: number; net: number; account: string }; taxUnknown?: boolean;
   settle: number; fileTax: number; qboTotal: number; qboTax: number;
   taxDiff: number; totalDiff: number; inDeposit: boolean;
   issues: Issue[]; plan: Plan; blockers: string[]; notes: string[];
 };
 
 const blank = (row: Row): Verdict => ({
-  order: row.order, type: row.type, customer: row.customer, date: row.date, depositNo: row.depositNo, receivedFrom: row.receivedFrom, sezzle: row.sezzle, status: "Pending review", scenario: "-",
+  order: row.order, type: row.type, customer: row.customer, date: row.date, depositNo: row.depositNo, receivedFrom: row.receivedFrom, sezzle: row.sezzle, taxUnknown: row.fileTax === null ? true : undefined, status: "Pending review", scenario: "-",
   settle: Math.abs(row.amount), fileTax: Math.abs(row.fileTax || 0), qboTotal: 0, qboTax: 0, taxDiff: 0, totalDiff: 0, inDeposit: false,
   issues: [], plan: {}, blockers: [], notes: [],
 });
@@ -65,6 +65,14 @@ export function reconcile(row: Row, q: QDoc | null): Verdict {
   v.qboTotal = q.total; v.qboTax = q.tax; v.inDeposit = q.inDeposit;
   v.taxDiff = r2(v.fileTax - q.tax);
   v.totalDiff = r2(v.settle - q.total);
+  if (row.fileTax === null && row.sezzle) {
+    // A Sezzle sheet carries no tax: only the total can be checked, and nothing is changed.
+    v.taxDiff = 0; v.scenario = "-";
+    if (near(v.totalDiff, 0)) { v.status = "Matched"; v.notes.push("The Sezzle file has no tax for this order. The total matches QuickBooks; the tax was not checked."); return v; }
+    v.status = "Pending review";
+    v.blockers.push(`The Sezzle gross payout is ${v.settle.toFixed(2)} and the QuickBooks total is ${q.total.toFixed(2)} (difference ${v.totalDiff.toFixed(2)}). The file has no tax, so the receipt was not changed. Review by hand.`);
+    return v;
+  }
   v.scenario = scenarioOf(v.fileTax, q.tax);
   if (q.inDeposit) v.notes.push("In deposit");
 
