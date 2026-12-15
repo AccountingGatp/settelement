@@ -115,6 +115,9 @@ async function api(path: string, body?: unknown, using?: Conn): Promise<any> {
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.Fault) {
       const e = j.Fault?.Error?.[0];
+      // "another user was ... the same transaction": QuickBooks is still busy with the previous save (automated sales tax recalculates in the background).
+      // The write was refused untouched, so wait and send the same request again.
+      if (body && attempt < 5 && /another user|being (edited|modified|updated)|in use by/i.test(`${e?.Message || ""} ${e?.Detail || ""}`)) { await new Promise((ok) => setTimeout(ok, 2500 * (attempt + 1))); continue; }
       throw new Error(e ? `${e.Message}${e.Detail ? ": " + e.Detail : ""}` : r.status === 429 ? "QuickBooks is busy (too many requests). Wait a minute and try again." : `QuickBooks error ${r.status}`);
     }
     return j;
@@ -273,6 +276,7 @@ export async function applyFix(doc: QDoc, plan: FixPlan): Promise<void> {
  *  in the totals after a second save (seen on a real receipt: it read 7.22 right after the override, then 6.56 after the next save). */
 export async function recalc(kind: Kind, id: string, wholeTax = false): Promise<void> {
   assertWritable();
+  await new Promise((ok) => setTimeout(ok, 1500)); // let the previous save settle before saving again
   const cur = await reread(kind, id);
   const lines = (cur.raw.Line || []).filter((l: any) => l.DetailType !== "SubTotalLineDetail");
   await api(PATH[kind], { Id: id, SyncToken: cur.syncToken, sparse: true, Line: lines, ...(wholeTax ? { ShippingTaxIncludedInTotalTax: true } : {}) });
