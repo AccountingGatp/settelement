@@ -1,9 +1,9 @@
 // Reads the Authorize.net settlement download (xlsx/csv) and keeps only settled sales and credited refunds.
 import * as XLSX from "xlsx";
 
-export type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number | null; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string; prefix?: string; sezzle?: { fees: number; net: number; account: string } };
+export type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number | null; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string; prefix?: string; sezzle?: { fees: number; net: number; account: string }; reviewReason?: string };
 export type Skipped = { txnId: string; order: string; status: string; amount: number; reason: string };
-export type Settlement = { rows: Row[]; skipped: Skipped[]; problems: string[]; counts: Record<string, number> };
+export type Settlement = { rows: Row[]; skipped: Skipped[]; problems: string[]; counts: Record<string, number>; source?: "sezzle" | "authorize"; sheets?: string[] };
 
 const MON: Record<string, string> = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
 /** "09-Sep-2026 06:23:52 PM PDT" -> "09/09/2026" */
@@ -19,8 +19,12 @@ const num = (v: unknown) => {
 
 /** The team's output workbook ("main" sheet: Linked Transaction Number, File Amount ...). The order number, type, file amount and
  *  the file's tax ("Order Total Tax Amount") are used from it; QuickBooks figures are always read fresh. */
+const isSezzleData = (d: Record<string, unknown>[]) => d.length > 0 && "Gross Payout Amount" in d[0];
 function parseOutputSheet(data: Record<string, unknown>[]): Settlement {
   const rows: Row[] = [], problems: string[] = [], seen = new Set<string>();
+  // Sezzle: the same order can appear on several tabs / rows. Identical copies are ignored; copies with different values are flagged.
+  const bySez = new Map<string, { row: Row; sig: string; sheet: string; diffs: { sheet: string; sig: string }[] }>();
+  let ignored = 0;
   for (const d of data) {
     const link = String(d["Linked Transaction Number"] || "").trim();
     const order = (link.match(/(\d+)\s*$/) || [])[1];
@@ -32,13 +36,29 @@ function parseOutputSheet(data: Record<string, unknown>[]): Settlement {
     const amount = isSezzle ? num(d["Gross Payout Amount"] !== "" ? d["Gross Payout Amount"] : d["Line Amount"])
       : num(d["File Amount"] !== "" && d["File Amount"] != null ? d["File Amount"] : d["Line Amount"]);
     const k = `${type}:${order}:${amount}`;
-    if (seen.has(k)) { problems.push(`Order ${order} appears more than once with the same ${type} amount (${amount.toFixed(2)}). Check the file.`); continue; }
-    seen.add(k);
-    rows.push({ order, type, amount: type === "refund" ? -Math.abs(amount) : amount, fileTax: isSezzle && String(d["Order Total Tax Amount"] ?? "").trim() === "" ? null : num(d["Order Total Tax Amount"]), fileFreight: 0, txnId: String(d["Deposit No"] || ""), customer: String(d["Received From"] || "").replace(/\s*\(.*\)\s*$/, ""),
+    if (!isSezzle) {
+      if (seen.has(k)) { problems.push(`Order ${order} appears more than once with the same ${type} amount (${amount.toFixed(2)}). Check the file.`); continue; }
+      seen.add(k);
+    }
+    const row: Row = { order, type, amount: type === "refund" ? -Math.abs(amount) : amount, fileTax: isSezzle && String(d["Order Total Tax Amount"] ?? "").trim() === "" ? null : num(d["Order Total Tax Amount"]), fileFreight: 0, txnId: String(d["Deposit No"] || ""), customer: String(d["Received From"] || "").replace(/\s*\(.*\)\s*$/, ""),
       date: String(d["Date"] || d["Date1"] || ""), depositNo: String(d["Deposit No"] || ""), receivedFrom: String(d["Received From"] || ""),
-      ...(isSezzle ? { sezzle: { fees: num(d["Total Fees"]), net: num(d["File Amount"]), account: String(d["Deposit To Account"] || "Sezzle Clearing Account") } } : {}) });
+      ...(isSezzle ? { sezzle: { fees: num(d["Total Fees"]), net: num(d["File Amount"]), account: String(d["Deposit To Account"] || "Sezzle Clearing Account") } } : {}) };
+    if (!isSezzle) { rows.push(row); continue; }
+    const sheet = String(d.__sheet || "");
+    const sig = `gross ${row.amount.toFixed(2)}, tax ${row.fileTax === null ? "blank" : row.fileTax.toFixed(2)}, fees ${row.sezzle!.fees.toFixed(2)}, payout ${row.sezzle!.net.toFixed(2)}`;
+    const gk = `${type}:${order}`, prev = bySez.get(gk);
+    if (!prev) { bySez.set(gk, { row, sig, sheet, diffs: [] }); rows.push(row); continue; }
+    if (prev.sig === sig) { ignored++; continue; }
+    if (!prev.diffs.some((x) => x.sig === sig)) prev.diffs.push({ sheet, sig });
   }
-  return { rows, skipped: [], problems, counts: { "Rows in the output workbook": rows.length } };
+  for (const g of bySez.values()) {
+    if (!g.diffs.length) continue;
+    const list = [`${g.sheet || "first copy"}: ${g.sig}`, ...g.diffs.map((x) => `${x.sheet || "other copy"}: ${x.sig}`)].join("  |  ");
+    g.row.reviewReason = `The same order appears more than once in the Sezzle file with different values (${list}). Nothing was changed; decide which is right.`;
+    problems.push(`Order ${g.row.order} (${g.row.type}) is in the file more than once with different values. It is flagged and will not be changed.`);
+  }
+  if (ignored) problems.unshift(`${ignored} repeated row(s) with identical values were ignored (one copy of each order is kept).`);
+  return { rows, skipped: [], problems, counts: { "Rows in the output workbook": rows.length }, source: isSezzleData(data) ? "sezzle" : "authorize" };
 }
 
 export function parseSettlement(buf: ArrayBuffer): Settlement {
@@ -55,16 +75,24 @@ export function parseSettlement(buf: ArrayBuffer): Settlement {
     const r = sheetRows(name);
     if (r.length && "Linked Transaction Number" in r[0] && ("File Amount" in r[0] || "Line Amount" in r[0])) {
       if (!("Gross Payout Amount" in r[0])) return parseOutputSheet(r);
-      // a Sezzle workbook has one sheet per payout day: read them all
-      // (when the workbook has a combined main sheet, that sheet already holds every day, so only it is read)
-      const names = wb.SheetNames.filter((n) => /^main/i.test(n.trim()));
-      const all = (names.length ? names : wb.SheetNames).map(sheetRows).filter((x) => x.length && "Gross Payout Amount" in x[0] && "Linked Transaction Number" in x[0]).flat();
-      return parseOutputSheet(all);
+      // a Sezzle workbook: read EVERY tab that has the Sezzle columns (main sheet, day tabs, refunds ...).
+      // The same order on several tabs is compared: identical copies are kept once, different values are flagged.
+      const used: string[] = [];
+      const all = wb.SheetNames.flatMap((n) => {
+        const x = sheetRows(n);
+        if (!x.length || !("Gross Payout Amount" in x[0]) || !("Linked Transaction Number" in x[0])) return [];
+        used.push(n);
+        return x.map((d) => ({ ...d, __sheet: n }));
+      });
+      const out = parseOutputSheet(all);
+      out.sheets = used;
+      out.counts = { ...out.counts, "Tabs read": used.length };
+      return out;
     }
   }
   const data = sheetRows(wb.SheetNames[0]);
   const problems: string[] = [];
-  if (!data.length) return { rows: [], skipped: [], problems: ["The file has no rows."], counts: {} };
+  if (!data.length) return { rows: [], skipped: [], problems: ["The file has no rows."], counts: {}, source: "authorize" };
   const need = ["Transaction ID", "Transaction Status", "Transaction Type", "Settlement Amount", "Invoice Number"];
   const missing = need.filter((h) => !(h in data[0]));
   if (missing.length) return { rows: [], skipped: [], problems: [`This does not look like an Authorize.net settlement download or the output workbook. Missing columns: ${missing.join(", ")}.`], counts: {} };
@@ -97,5 +125,5 @@ export function parseSettlement(buf: ArrayBuffer): Settlement {
       })(),
     });
   }
-  return { rows, skipped, problems, counts };
+  return { rows, skipped, problems, counts, source: "authorize" };
 }

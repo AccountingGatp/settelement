@@ -12,7 +12,7 @@ type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: nu
 type Result = Verdict & { tried?: string[]; final?: string; after?: Verdict; error?: string; message?: string; reason?: string; rolledBack?: boolean; link?: string; taxToEnter?: number };
 type ReadOut = {
   rows: Row[]; skipped: { txnId: string; order: string; status: string; amount: number; reason: string }[]; problems: string[];
-  counts: Record<string, number>; missingInQbo: { order: string; type: string; docNumber: string }[]; prefix?: Record<string, string>; notes?: string[]; similar?: { type: string; docNumber: string; date: string; total: number; customer: string }[]; lookedFor?: string;
+  sheets?: string[]; counts: Record<string, number>; missingInQbo: { order: string; type: string; docNumber: string }[]; prefix?: Record<string, string>; notes?: string[]; similar?: { type: string; docNumber: string; date: string; total: number; customer: string }[]; lookedFor?: string;
 };
 type St = { connected: boolean; companyName: string; environment: string; writesAllowed: boolean };
 
@@ -41,8 +41,48 @@ function tabFor(v: Result): Tab {
   return "Review needed";
 }
 
+type Mode = "authorize" | "sezzle";
+const MODES: Record<Mode, { title: string; hint: string; accept: string }> = {
+  authorize: { title: "Authorize.net", hint: "Authorize.net settlement download or output workbook (.xlsx / .csv)", accept: ".xlsx,.xls,.csv" },
+  sezzle: { title: "Sezzle", hint: "Sezzle workbook (.xlsx). Every tab in it is read.", accept: ".xlsx,.xls" },
+};
+
 export default function Home() {
   const [st, setSt] = useState<St | null>(null);
+  const [mode, setMode] = useState<Mode>("authorize");
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    fetch("/api/qb/status").then((r) => r.json()).then(setSt).catch(() => {});
+    const e = new URLSearchParams(location.search).get("error");
+    if (e) setErr(e);
+  }, []);
+  return (
+    <main className="wide">
+      <header>
+        <div className="brand"><span className="logo">⇄</span><div><h1>Settlement Reconciliation</h1><p className="tagline">Match payment files to QuickBooks, fix differences, download the report</p></div></div>
+        <div className="right">
+          {st?.connected
+            ? <span className="pill"><i className="dot" />{st.companyName} <em>{st.environment}</em></span>
+            : <span className="pill off">QuickBooks not connected</span>}
+          {st?.connected
+            ? <button className="link" onClick={async () => { await post("/api/qb/disconnect", {}); location.reload(); }}>Disconnect</button>
+            : <a className="btn small" href="/api/qb/connect">Connect to QuickBooks</a>}
+          <button className="link" onClick={async () => { await post("/api/logout", {}); location.href = "/login"; }}>Log out</button>
+        </div>
+      </header>
+      {err && <div className="alert">{err}</div>}
+      {st?.connected && !st.writesAllowed && <div className="note">Read-only: changes to this QuickBooks company are switched off. You can still run checks.</div>}
+      <nav className="mode-tabs" aria-label="File type">
+        {(Object.keys(MODES) as Mode[]).map((m) => <button key={m} aria-current={mode === m ? "page" : undefined} onClick={() => setMode(m)}>{MODES[m].title}</button>)}
+      </nav>
+      {/* both stay mounted so switching tabs never loses a file that was already checked */}
+      {(Object.keys(MODES) as Mode[]).map((m) => <div key={m} hidden={mode !== m}><Processor mode={m} st={st} /></div>)}
+    </main>
+  );
+}
+
+function Processor({ mode, st }: { mode: Mode; st: St | null }) {
+  const cfg = MODES[mode];
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
   const [read, setRead] = useState<ReadOut | null>(null);
@@ -55,22 +95,30 @@ export default function Home() {
   const cancel = useRef(false);
 
   useEffect(() => {
-    fetch("/api/qb/status").then((r) => r.json()).then(setSt).catch(() => {});
-    const e = new URLSearchParams(location.search).get("error");
-    if (e) setErr(e);
-  }, []);
+    // closing the page in the middle of a run would leave it half done
+    if (!progress && !busy) return;
+    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, [progress, busy]);
 
   async function upload(f: File) {
-    setErr(""); setRead(null); setRes({}); setTab(null); setFileName(f.name); setOpen(null); setBusy("Reading settlement file…");
+    setErr(""); setRead(null); setRes({}); setTab(null); setFileName(f.name); setOpen(null); setBusy("Reading the file in your browser…");
     try {
       // The file is read here in the browser (the output workbooks are over 5 MB, more than the server accepts);
       // only the small list of rows goes to the server.
       if (!/\.(xlsx|xls|csv)$/i.test(f.name)) throw new Error("Please choose an .xlsx or .csv file.");
+      await new Promise((r) => setTimeout(r, 60)); // let the "please wait" message appear before the heavy work starts
       const settlement = parseSettlement(await f.arrayBuffer());
+      if (settlement.source && settlement.source !== mode) throw new Error(mode === "sezzle"
+        ? "This looks like an Authorize.net file. Please use the Authorize.net tab for it."
+        : "This looks like a Sezzle workbook. Please use the Sezzle tab for it.");
+      if (mode === "sezzle" && !settlement.rows.length && !settlement.problems.length) throw new Error("No Sezzle orders were found in this file.");
+      setBusy(`Looking up ${settlement.rows.length} order(s) in QuickBooks…`);
       const r = await fetch("/api/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settlement }) });
       const j = await r.json().catch(() => ({ error: `Server error ${r.status}` }));
       if (!r.ok || j.error) throw new Error(j.error || "Could not read the file.");
-      setRead(j);
+      setRead({ ...j, sheets: settlement.sheets });
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     setBusy("");
   }
@@ -128,11 +176,11 @@ export default function Home() {
     if (!todo.length) return;
     if (!confirm(`Apply the planned fix to ${todo.length} receipt(s) in QuickBooks?\n\nEach one is re-checked, saved and verified.`)) return;
     cancel.current = false; setTab(null); let done = 0;
-    setProgress({ done, total: todo.length, label: "Fixing" });
+    setProgress({ done, total: todo.length, label: "Fixing receipts in QuickBooks" });
     let failsInARow = 0;
     await pool(todo, 1, async (row) => {
       const f = await fixOne(row);
-      setProgress({ done: ++done, total: todo.length, label: "Fixing" });
+      setProgress({ done: ++done, total: todo.length, label: "Fixing receipts in QuickBooks" });
       if (f === "Failed, check by hand") { cancel.current = true; setErr("Stopped: a receipt could not be put back automatically. Open it in QuickBooks and check it before going on."); }
       failsInARow = f.startsWith("Failed") ? failsInARow + 1 : 0;
       if (failsInARow >= 3) { cancel.current = true; setErr("Stopped: 3 fixes in a row failed. Look at the failed rows before going on."); }
@@ -208,36 +256,24 @@ export default function Home() {
   );
 
   return (
-    <main className="wide">
-      <header>
-        <h1>Settlement Reconciliation</h1>
-        <div className="right">
-          {st?.connected
-            ? <span className="pill">{st.companyName} <em>{st.environment}</em></span>
-            : <span className="pill off">QuickBooks not connected</span>}
-          {st?.connected
-            ? <button className="link" onClick={async () => { await post("/api/qb/disconnect", {}); location.reload(); }}>Disconnect</button>
-            : <a className="btn small" href="/api/qb/connect">Connect to QuickBooks</a>}
-          <button className="link" onClick={async () => { await post("/api/logout", {}); location.href = "/login"; }}>Log out</button>
-        </div>
-      </header>
+    <>
       {err && <div className="alert">{err}</div>}
-      {st?.connected && !st.writesAllowed && <div className="note">Read-only: changes to this QuickBooks company are switched off. You can still run checks.</div>}
 
       <section className="card">
-        <h2>Upload settlement</h2>
+        <h2><b>1</b> Upload {cfg.title} file</h2>
         <label className={"drop" + (busy ? " busy" : "")}>
-          {busy || <><strong>{read ? fileName : "Choose a settlement file"}</strong><span>{read ? "Click to replace the file" : "Authorize.net workbook or CSV"}</span></>}
-          <input type="file" hidden accept=".xlsx,.xls,.csv" disabled={!!busy || working || !st?.connected} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void upload(file); }} />
+          {busy ? <><span className="spinner" /><strong>{busy}</strong><span>Please wait, this can take a little while. Do not close the page.</span><div className="bar indeterminate"><i /></div></>
+            : <><strong>{read ? fileName : `Choose the ${cfg.title} file`}</strong><span>{read ? "Click to replace the file" : cfg.hint}</span></>}
+          <input type="file" hidden accept={cfg.accept} disabled={!!busy || working || !st?.connected} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void upload(file); }} />
         </label>
         {!st?.connected && <p className="small muted">Connect to QuickBooks first.</p>}
         {read && (
           <>
-            <p className="upload-counts">{read.rows.length} receipts · {read.rows.filter((r) => r.type === "refund").length} refunds{read.skipped.length ? ` · ${read.skipped.length} skipped` : ""}</p>
+            <p className="upload-counts">{read.rows.length} receipts · {read.rows.filter((r) => r.type === "refund").length} refunds{read.skipped.length ? ` · ${read.skipped.length} skipped` : ""}{read.sheets ? ` · ${read.sheets.length} tab(s) read` : ""}</p>
             {read.problems.map((p, i) => <div key={i} className="note">{p}</div>)}
             {read.missingInQbo.length > 0 && <button className="link" onClick={() => setPopup(true)}>{read.missingInQbo.length} order(s) not in QuickBooks – see the list</button>}
             <div className="upload-actions">
-              <button className="btn" disabled={working || !read.rows.length} onClick={runChecks}>{checked ? "Run check again" : "Run check"}</button>
+              <button className="btn" disabled={working || !read.rows.length} onClick={runChecks}>{working && progress?.label.startsWith("Checking") ? "Checking…" : checked ? "Run check again" : "Run check"}</button>
             </div>
           </>
         )}
@@ -246,7 +282,7 @@ export default function Home() {
       {(checked > 0 || progress) && (
         <section className="card reconciliation-results">
           <div className="section-heading">
-            <h2>Check against QuickBooks</h2>
+            <h2><b>2</b> Check against QuickBooks</h2>
             {needFix > 0 && <button className="btn" disabled={!canFix || working} onClick={fixAll}>Fix all ({needFix})</button>}
           </div>
           <nav aria-label="Reconciliation results" className="result-tabs">
@@ -255,8 +291,9 @@ export default function Home() {
             </button>)}
           </nav>
           {progress && <div className="run-progress">
-            <div role="progressbar" className="bar"><i style={{ width: `${(progress.done / progress.total) * 100}%` }} /></div>
-            <div className="section-heading"><p className="small muted">{progress.label} · {progress.done} of {progress.total}</p><button className="link" onClick={() => { cancel.current = true; }}>Stop after current receipt</button></div>
+            <p className="working"><span className="spinner" /> {progress.label}… please wait <b>{Math.round((progress.done / Math.max(1, progress.total)) * 100)}%</b></p>
+            <div role="progressbar" aria-valuenow={progress.done} aria-valuemin={0} aria-valuemax={progress.total} className="bar"><i style={{ width: `${(progress.done / Math.max(1, progress.total)) * 100}%` }} /></div>
+            <div className="section-heading"><p className="small muted">{progress.done} of {progress.total} receipts. Please keep this page open.</p><button className="link" onClick={() => { cancel.current = true; }}>Stop after current receipt</button></div>
           </div>}
           {activeTab === "Download" ? (
             <div className="download-panel">
@@ -284,7 +321,7 @@ export default function Home() {
           </div>
         </div>
       )}
-    </main>
+    </>
   );
 }
 

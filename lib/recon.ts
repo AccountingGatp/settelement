@@ -65,6 +65,11 @@ export function reconcile(row: Row, q: QDoc | null): Verdict {
   v.qboTotal = q.total; v.qboTax = q.tax; v.inDeposit = q.inDeposit;
   v.taxDiff = r2(v.fileTax - q.tax);
   v.totalDiff = r2(v.settle - q.total);
+  if (row.reviewReason) {
+    // e.g. the same order twice in the file with different values: never written
+    v.taxDiff = 0; v.scenario = "-"; v.status = "Pending review"; v.blockers.push(row.reviewReason);
+    return v;
+  }
   if (row.fileTax === null && row.sezzle) {
     // A Sezzle sheet carries no tax: only the total can be checked, and nothing is changed.
     v.taxDiff = 0; v.scenario = "-";

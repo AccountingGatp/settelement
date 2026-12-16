@@ -129,3 +129,22 @@ console.log("screen-total test passed");
   const diff = reconcile({ order: "88784", type: "sale", amount: 70.89, fileTax: null, fileFreight: 0, txnId: "t", customer: "c", sezzle: sz } as any, doc("88784", [line("Item", 68.93)], 2.96));
   assert.equal(diff.status, "Pending review"); assert.ok(!diff.plan.tax); }
 console.log("sezzle blank tax test passed");
+
+// Sezzle: every tab is read; identical duplicates kept once; different values flagged
+{ const XLSX = require("xlsx");
+  const head = ["Deposit No", "Deposit To Account", "Date1", "Received From", "Linked Transaction Type", "Line Amount", "Currency Code", "Linked Transaction Number", "filr Dattt", "Gross Payout Amount", "File Amount", "Discount", "Total Fees", "Order Total Tax Amount"];
+  const r = (order: string, gross: number, net: number, fees: number) => ["D1", "Sezzle Clearing Account", "12/01/2026", "A B", "Sales Receipt", gross, "USD", "Woo Order#" + order, "", gross, net, gross - net, fees, ""];
+  const sheet = (rows: any[][]) => XLSX.utils.aoa_to_sheet([[], head, ...rows]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, sheet([r("1001", 50, 47, 3), r("1002", 60, 57, 3)]), "main");
+  XLSX.utils.book_append_sheet(wb, sheet([r("1001", 50, 47, 3), r("1003", 70, 67, 3)]), "01 Dec");
+  XLSX.utils.book_append_sheet(wb, sheet([r("1002", 61, 58, 3), r("1004", 80, 77, 3)]), "02 Dec");
+  const out = parseSettlement(XLSX.write(wb, { type: "array", bookType: "xlsx" }));
+  assert.equal(out.source, "sezzle"); assert.equal(out.sheets!.length, 3);
+  assert.deepEqual(out.rows.map((x) => x.order).sort(), ["1001", "1002", "1003", "1004"]);
+  assert.ok(!out.rows.find((x) => x.order === "1001")!.reviewReason);
+  assert.ok(out.rows.find((x) => x.order === "1002")!.reviewReason);
+  assert.ok(out.problems.some((p) => /1 repeated row/.test(p)));
+  const v = reconcile(out.rows.find((x) => x.order === "1002")!, doc("1002", [line("Item", 57)], 3));
+  assert.equal(v.status, "Pending review"); assert.ok(!v.plan.tax); }
+console.log("sezzle all-tabs duplicate test passed");
