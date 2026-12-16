@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { parseSettlement } from "@/lib/settlement";
+import { parseSeeMath } from "@/lib/seemath";
 
 type Issue = { field: string; file: string; qbo: string; diff: number; note: string; auto: boolean };
 type Verdict = {
@@ -41,9 +42,10 @@ function tabFor(v: Result): Tab {
   return "Review needed";
 }
 
-type Mode = "authorize" | "sezzle";
+type Mode = "authorize" | "sezzle" | "seemath";
 const MODES: Record<Mode, { title: string; hint: string; accept: string }> = {
   authorize: { title: "Authorize.net", hint: "Authorize.net settlement download or output workbook (.xlsx / .csv)", accept: ".xlsx,.xls,.csv" },
+  seemath: { title: "See the math", hint: "Any workbook (Authorize.net or Sezzle) with a “See the math” column. Only rows with a value are overridden.", accept: ".xlsx,.xls" },
   sezzle: { title: "Sezzle", hint: "Sezzle workbook (.xlsx). Every tab in it is read.", accept: ".xlsx,.xls" },
 };
 
@@ -83,6 +85,7 @@ export default function Home() {
 
 function Processor({ mode, st }: { mode: Mode; st: St | null }) {
   const cfg = MODES[mode];
+  const base = mode === "seemath" ? "/api/seemath" : "/api";
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
   const [read, setRead] = useState<ReadOut | null>(null);
@@ -109,11 +112,11 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
       // only the small list of rows goes to the server.
       if (!/\.(xlsx|xls|csv)$/i.test(f.name)) throw new Error("Please choose an .xlsx or .csv file.");
       await new Promise((r) => setTimeout(r, 60)); // let the "please wait" message appear before the heavy work starts
-      const settlement = parseSettlement(await f.arrayBuffer());
-      if (settlement.source && settlement.source !== mode) throw new Error(mode === "sezzle"
+      const settlement = mode === "seemath" ? parseSeeMath(await f.arrayBuffer()) : parseSettlement(await f.arrayBuffer());
+      if (mode !== "seemath" && settlement.source && settlement.source !== mode) throw new Error(mode === "sezzle"
         ? "This looks like an Authorize.net file. Please use the Authorize.net tab for it."
         : "This looks like a Sezzle workbook. Please use the Sezzle tab for it.");
-      if (mode === "sezzle" && !settlement.rows.length && !settlement.problems.length) throw new Error("No Sezzle orders were found in this file.");
+      if (mode !== "authorize" && !settlement.rows.length && !settlement.problems.length) throw new Error("No Sezzle orders were found in this file.");
       setBusy(`Looking up ${settlement.rows.length} order(s) in QuickBooks…`);
       const r = await fetch("/api/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settlement }) });
       const j = await r.json().catch(() => ({ error: `Server error ${r.status}` }));
@@ -132,7 +135,7 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
     setProgress({ done, total: read.rows.length, label: "Checking against QuickBooks" });
     await pool(read.rows, 2, async (row) => {
       try {
-        const v = (await post("/api/check", { row: withPrefix(row) })) as Verdict;
+        const v = (await post(`${base}/check`, { row: withPrefix(row) })) as Verdict;
         setRes((p) => ({ ...p, [key(row)]: v }));
       } catch (e) {
         setRes((p) => ({ ...p, [key(row)]: { ...(blankFor(row)), error: e instanceof Error ? e.message : String(e) } }));
@@ -149,7 +152,7 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
   async function fixOne(row: Row): Promise<string> {
     const k = key(row);
     try {
-      const j = await post("/api/fix", { row: withPrefix(row) });
+      const j = await post(`${base}/fix`, { row: withPrefix(row) });
       const fin = j.verified ? "Corrected, verified" : j.manualTax ? "Tax to enter by hand" : j.refused ? "Failed" : j.applied ? "Failed, check by hand" : "";
       setRes((p) => ({ ...p, [k]: { ...j.after, plan: j.before.plan, issues: j.applied ? j.before.issues : j.after.issues, blockers: j.after.blockers, final: fin || undefined, after: j.applied ? j.after : undefined, message: j.message, reason: j.reason, rolledBack: j.rolledBack, link: j.link, taxToEnter: j.taxToEnter, tried: j.tried, taxDiff: j.applied ? j.before.taxDiff : j.after.taxDiff, qboTax: j.before.qboTax, qboTotal: j.before.qboTotal } }));
       return fin;
@@ -161,7 +164,7 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
 
   async function recheckOne(row: Row) {
     const k = key(row);
-    try { const v = (await post("/api/check", { row: withPrefix(row) })) as Verdict; setRes((p) => ({ ...p, [k]: v })); }
+    try { const v = (await post(`${base}/check`, { row: withPrefix(row) })) as Verdict; setRes((p) => ({ ...p, [k]: v })); }
     catch (e) { setRes((p) => ({ ...p, [k]: { ...p[k], error: e instanceof Error ? e.message : String(e) } })); }
   }
 
@@ -180,7 +183,7 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
     if (settle) await new Promise((r) => setTimeout(r, 5000)); // let QuickBooks finish its background recalculation first
     await pool(todo, 2, async (row) => {
       try {
-        const v = (await post("/api/check", { row: withPrefix(row) })) as Verdict;
+        const v = (await post(`${base}/check`, { row: withPrefix(row) })) as Verdict;
         if (v.status !== "Matched") changed++;
         setRes((p) => (v.status === "Matched" ? { ...p, [key(row)]: { ...p[key(row)], notes: [...(p[key(row)]?.notes || []), "Re-checked: still matches QuickBooks."] } } : { ...p, [key(row)]: v }));
       } catch { /* leave as it was */ }
@@ -221,7 +224,7 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
   }
 
   async function report() {
-    const r = await fetch("/api/report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ results: (read ? read.rows : []).map((r) => res[key(r)]).filter(Boolean) }) });
+    const r = await fetch(`${base}/report`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ results: (read ? read.rows : []).map((r) => res[key(r)]).filter(Boolean) }) });
     if (!r.ok) return setErr("Could not build the report.");
     const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); const cd = r.headers.get("Content-Disposition") || ""; a.download = (cd.match(/filename="([^"]+)"/) || [])[1] || "output.xlsx"; a.click();
   }

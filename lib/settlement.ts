@@ -3,7 +3,7 @@ import * as XLSX from "xlsx";
 
 export type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number | null; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string; prefix?: string; sezzle?: { fees: number; net: number; account: string }; reviewReason?: string };
 export type Skipped = { txnId: string; order: string; status: string; amount: number; reason: string };
-export type Settlement = { rows: Row[]; skipped: Skipped[]; problems: string[]; counts: Record<string, number>; source?: "sezzle" | "authorize"; sheets?: string[] };
+export type Settlement = { rows: Row[]; skipped: Skipped[]; problems: string[]; counts: Record<string, number>; source?: "sezzle" | "authorize" | "seemath"; sheets?: string[] };
 
 const MON: Record<string, string> = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
 /** "09-Sep-2026 06:23:52 PM PDT" -> "09/09/2026" */

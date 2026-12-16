@@ -148,3 +148,19 @@ console.log("sezzle blank tax test passed");
   const v = reconcile(out.rows.find((x) => x.order === "1002")!, doc("1002", [line("Item", 57)], 3));
   assert.equal(v.status, "Pending review"); assert.ok(!v.plan.tax); }
 console.log("sezzle all-tabs duplicate test passed");
+
+// "See the math" tab: only rows with a value; tax-only comparison; conflicting duplicates flagged
+{ const XLSX = require("xlsx");
+  const { parseSeeMath, checkMath } = require("../lib/seemath");
+  const head = ["Linked Transaction Type", "Linked Transaction Number", "File Amount", "See the math"];
+  const ws = XLSX.utils.aoa_to_sheet([head, ["SalesReceipt", "Woo Order#1", 50, 4.5], ["SalesReceipt", "Woo Order#2", 60, ""], ["SalesReceipt", "Woo Order#3", 70, "$5.25"], ["SalesReceipt", "Woo Order#1", 50, 4.5], ["SalesReceipt", "Woo Order#3", 70, 5.3]]);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "x");
+  const out = parseSeeMath(XLSX.write(wb, { type: "array", bookType: "xlsx" }));
+  assert.deepEqual(out.rows.map((r: any) => r.order).sort(), ["1", "3"]);
+  assert.ok(out.rows.find((r: any) => r.order === "3").reviewReason); assert.ok(!out.rows.find((r: any) => r.order === "1").reviewReason);
+  const d = doc("1", [line("Item", 45.5)], 4.0);
+  const v = checkMath(out.rows.find((r: any) => r.order === "1"), d);
+  assert.equal(v.status, "Needs fix"); assert.equal(v.plan.tax.total, 4.5); assert.equal(v.plan.preview.totalTo, 50);
+  const m = checkMath({ ...out.rows[0], fileTax: 4.0 }, d); assert.equal(m.status, "Matched");
+  assert.equal(parseSeeMath(XLSX.write((() => { const w = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(w, XLSX.utils.aoa_to_sheet([["Linked Transaction Number"], ["Woo Order#1"]]), "a"); return w; })(), { type: "array", bookType: "xlsx" })).rows.length, 0); }
+console.log("see the math tests passed");
