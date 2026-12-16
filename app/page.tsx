@@ -170,6 +170,26 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
     setRes((p) => ({ ...p, [k]: { ...p[k], final: on ? "Skipped" : undefined } }));
   }
 
+  /** Read every "Corrected" receipt from QuickBooks again (read-only). Anything that no longer matches the file moves back to Fixes needed. */
+  async function verifyCorrected(rows?: Row[], settle = false) {
+    if (!read) return;
+    const todo = rows ?? read.rows.filter((r) => res[key(r)]?.final === "Corrected, verified");
+    if (!todo.length) return;
+    cancel.current = false; let done = 0, changed = 0;
+    setProgress({ done, total: todo.length, label: "Final verification of corrected receipts" });
+    if (settle) await new Promise((r) => setTimeout(r, 5000)); // let QuickBooks finish its background recalculation first
+    await pool(todo, 2, async (row) => {
+      try {
+        const v = (await post("/api/check", { row: withPrefix(row) })) as Verdict;
+        if (v.status !== "Matched") changed++;
+        setRes((p) => (v.status === "Matched" ? { ...p, [key(row)]: { ...p[key(row)], notes: [...(p[key(row)]?.notes || []), "Re-checked: still matches QuickBooks."] } } : { ...p, [key(row)]: v }));
+      } catch { /* leave as it was */ }
+      setProgress({ done: ++done, total: todo.length, label: "Final verification of corrected receipts" });
+    }, () => cancel.current);
+    setProgress(null);
+    if (changed) setErr(`${changed} corrected receipt(s) no longer match QuickBooks. They are back in Fixes needed / Review needed.`);
+  }
+
   async function fixAll() {
     if (!read) return;
     const todo = read.rows.filter((r) => { const v = res[key(r)]; return v && tabFor(v) === "Fixes needed" && !v.final; });
@@ -177,15 +197,17 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
     if (!confirm(`Apply the planned fix to ${todo.length} receipt(s) in QuickBooks?\n\nEach one is re-checked, saved and verified.`)) return;
     cancel.current = false; setTab(null); let done = 0;
     setProgress({ done, total: todo.length, label: "Fixing receipts in QuickBooks" });
-    let failsInARow = 0;
+    let failsInARow = 0; const fixed: Row[] = [];
     await pool(todo, 1, async (row) => {
       const f = await fixOne(row);
       setProgress({ done: ++done, total: todo.length, label: "Fixing receipts in QuickBooks" });
+      if (f === "Corrected, verified") fixed.push(row);
       if (f === "Failed, check by hand") { cancel.current = true; setErr("Stopped: a receipt could not be put back automatically. Open it in QuickBooks and check it before going on."); }
       failsInARow = f.startsWith("Failed") ? failsInARow + 1 : 0;
       if (failsInARow >= 3) { cancel.current = true; setErr("Stopped: 3 fixes in a row failed. Look at the failed rows before going on."); }
     }, () => cancel.current);
     setProgress(null);
+    if (fixed.length) await verifyCorrected(fixed, true); // after all the fixes: read every fixed receipt again
   }
 
   /** Every row that is not matched or fixed, with the reason and the exact change it needs, so nothing is lost. */
@@ -300,6 +322,7 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
               <h3>Download results</h3>
               <p>{corrected} corrected · {matched} matched · {failed + review + needFix} unresolved</p>
               <div className="row-actions">
+                {corrected > 0 && <button className="btn ghost" disabled={working} onClick={() => verifyCorrected()}>Re-check corrected receipts ({corrected})</button>}
                 <button className="btn" disabled={working} onClick={report}>Download output file (Excel)</button>
                 {failed + review + needFix > 0 && <button className="btn ghost" disabled={working} onClick={needsPerson}>Download list for a person (CSV)</button>}
               </div>
