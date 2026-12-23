@@ -3,7 +3,7 @@
 // the requested tax, or the pre-tax amount moved, the receipt is put back as it was.
 import { handler } from "@/lib/route";
 import { parseRow } from "@/lib/run";
-import { assertWritable, findDoc, overrideTax, reread, restore, explainFailure, qbLink, detachFromDeposit, putBack, type QDoc } from "@/lib/qb";
+import { assertWritable, findDoc, overrideTax, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, detachFromDeposit, putBack, type QDoc } from "@/lib/qb";
 import { checkMath } from "@/lib/seemath";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -38,20 +38,25 @@ async function override(row: ReturnType<typeof parseRow>, before: ReturnType<typ
   const tried: string[] = [];
   let reason = "";
   const good = (d: QDoc) => { const v = checkMath(row, d); return v.status === "Matched" && Math.abs(r2(v.qboTotal - v.qboTax) - pre) < 0.005; };
-  try {
-    await overrideTax(row.type, doc.id, target);
-    let again = await reread(row.type, doc.id);
-    let ok = good(again);
-    for (const wait of ok ? [3000, 4000] : []) {
-      await new Promise((r) => setTimeout(r, wait));
-      again = await reread(row.type, doc.id);
-      if (!good(again)) { ok = false; tried.push(`tax override: looked right at first, but QuickBooks changed it back (tax ${again.tax.toFixed(2)})`); break; }
-    }
-    if (ok) return { before, after: checkMath(row, again), verified: true, applied: true, link, message: `Saved and verified: the tax is now ${target.toFixed(2)}, as in “See the math”.` };
-    const v = checkMath(row, again);
-    reason = `QuickBooks shows tax ${v.qboTax.toFixed(2)}, total ${v.qboTotal.toFixed(2)} (needed tax ${target.toFixed(2)}).`;
-    tried.push(`tax override: ${reason}`);
-  } catch (e) { reason = explainFailure(e); tried.push(`tax override: QuickBooks refused it (${e instanceof Error ? e.message : String(e)})`); }
+  // Tax-only methods, in order. Each one is checked by re-reading; a failed one is undone before the next is tried.
+  const steps: { name: string; run: () => Promise<unknown> }[] = [
+    { name: "tax override", run: () => overrideTax(row.type, doc.id, target) },
+    { name: "total tax", run: () => setTotalTax(row.type, doc.id, target, true) },
+    { name: "total tax, shipping on top", run: () => setTotalTaxAdaptive(row.type, doc.id, target) },
+  ];
+  for (const step of steps) {
+    try {
+      const cur0 = await reread(row.type, doc.id);
+      if (cur0.syncToken !== doc.syncToken && tried.length) { /* a previous try left something: it was undone below */ }
+      await step.run();
+      const again = await reread(row.type, doc.id);
+      if (good(again)) return { before, after: checkMath(row, again), verified: true, applied: true, link, tried, message: `Saved and verified: the tax is now ${target.toFixed(2)}, as in “See the math”. (${step.name})` };
+      const v = checkMath(row, again);
+      reason = `QuickBooks shows tax ${v.qboTax.toFixed(2)}, total ${v.qboTotal.toFixed(2)} (needed tax ${target.toFixed(2)}).`;
+      tried.push(`${step.name}: ${reason}`);
+    } catch (e) { reason = explainFailure(e); tried.push(`${step.name}: QuickBooks refused it (${e instanceof Error ? e.message : String(e)})`); }
+    try { await restore(row.type, doc.id, JSON.parse(JSON.stringify(original))); } catch { /* checked after the loop */ }
+  }
   let rolledBack = true, rbErr = "";
   try { const cur = await restore(row.type, doc.id, original); rolledBack = Math.abs(cur.total - doc.total) < 0.005 && Math.abs(cur.tax - doc.tax) < 0.005; if (!rolledBack) rbErr = `After the rollback QuickBooks shows total ${cur.total} and tax ${cur.tax}, not the original ${doc.total} and ${doc.tax}.`; }
   catch (e) { rolledBack = false; rbErr = e instanceof Error ? e.message : String(e); }

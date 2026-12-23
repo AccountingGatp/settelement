@@ -7,7 +7,7 @@ type Issue = { field: string; file: string; qbo: string; diff: number; note: str
 type Verdict = {
   order: string; type: "sale" | "refund"; customer: string; status: "Matched" | "Needs fix" | "Pending review" | "Not found"; scenario: string;
   link?: string; settle: number; fileTax: number | null; qboTotal: number; qboTax: number; taxDiff: number; totalDiff: number; inDeposit: boolean;
-  issues: Issue[]; plan: { tax?: { mode: string; total?: number }; untaxShipping?: { name: string }; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number } }; blockers: string[]; notes: string[];
+  issues: Issue[]; plan: { tax?: { mode: string; total?: number }; untaxShipping?: { name: string }; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number; salesTax?: number; shippingTax?: number } }; blockers: string[]; notes: string[];
 };
 type Row = { order: string; type: "sale" | "refund"; amount: number; fileTax: number | null; fileFreight: number; txnId: string; customer: string; date?: string; depositNo?: string; receivedFrom?: string };
 type Result = Verdict & { tried?: string[]; final?: string; after?: Verdict; error?: string; message?: string; reason?: string; rolledBack?: boolean; link?: string; taxToEnter?: number };
@@ -153,10 +153,28 @@ function Processor({ mode, st }: { mode: Mode; st: St | null }) {
     const k = key(row);
     try {
       const j = await post(`${base}/fix`, { row: withPrefix(row) });
+      if (j.verified) {
+        // QuickBooks sometimes changes the tax back a few seconds after saving: read it again (a separate short request) before calling it done
+        await new Promise((r) => setTimeout(r, 4000));
+        try {
+          const v2 = (await post(`${base}/check`, { row: withPrefix(row) })) as Verdict;
+          if (v2.status !== "Matched") { j.verified = false; j.applied = true; j.message = `Saved, but QuickBooks changed it back within seconds (tax now ${money(v2.qboTax)}, total ${money(v2.qboTotal)}). Check the receipt and fix again.`; j.after = v2; }
+        } catch { /* the final verification at the end of Fix all reads it again */ }
+      }
       const fin = j.verified ? "Corrected, verified" : j.manualTax ? "Tax to enter by hand" : j.refused ? "Failed" : j.applied ? "Failed, check by hand" : "";
       setRes((p) => ({ ...p, [k]: { ...j.after, plan: j.before.plan, issues: j.applied ? j.before.issues : j.after.issues, blockers: j.after.blockers, final: fin || undefined, after: j.applied ? j.after : undefined, message: j.message, reason: j.reason, rolledBack: j.rolledBack, link: j.link, taxToEnter: j.taxToEnter, tried: j.tried, taxDiff: j.applied ? j.before.taxDiff : j.after.taxDiff, qboTax: j.before.qboTax, qboTotal: j.before.qboTotal } }));
       return fin;
     } catch (e) {
+      // The request can end in an error (for example a timeout) after QuickBooks has already saved the change.
+      // So read the receipt again before calling it failed.
+      try {
+        await new Promise((r) => setTimeout(r, 4000));
+        const v = (await post(`${base}/check`, { row: withPrefix(row) })) as Verdict;
+        if (v.status === "Matched") {
+          setRes((p) => ({ ...p, [k]: { ...v, final: "Corrected, verified", after: v, message: "The page lost the answer (" + (e instanceof Error ? e.message : String(e)) + "), but QuickBooks was read again and now matches the file.", plan: p[k]?.plan ?? v.plan, issues: p[k]?.issues ?? [] } }));
+          return "Corrected, verified";
+        }
+      } catch { /* fall through to Failed */ }
       setRes((p) => ({ ...p, [k]: { ...p[k], final: "Failed", error: e instanceof Error ? e.message : String(e) } }));
       return "Failed";
     }
@@ -360,7 +378,8 @@ function summary(v: Result) {
   const pv = v.plan.preview, d = pv ? pv.taxTo - pv.taxFrom : 0;
   const amt = pv ? ` Tax ${money(pv.taxFrom)} → ${money(pv.taxTo)} (${d >= 0 ? "+" : "−"}${money(Math.abs(d))}); total ${money(pv.totalFrom)} → ${money(pv.totalTo)}.` : "";
   if (v.plan.tax.mode === "remove") return "Remove tax (untick Taxable on every line)." + amt;
-  return (v.plan.untaxShipping ? `Make ${v.plan.untaxShipping.name} non-taxable.` : "Override the tax amount.") + amt;
+  const rule = pv?.shippingTax && pv.shippingTax > 0 && pv.salesTax !== undefined ? ` Enter ${money(pv.salesTax)} as sales tax in See the math (file tax ${money(pv.taxTo)} − tax on shipping ${money(pv.shippingTax)}); QuickBooks adds the shipping tax.` : "";
+  return (v.plan.untaxShipping ? `Make ${v.plan.untaxShipping.name} non-taxable.` : "Override the tax amount.") + amt + rule;
 }
 
 function Fragment2({ cells, detail, open, columns }: { cells: React.ReactNode; detail: React.ReactNode; open: boolean; columns: number }) {

@@ -164,3 +164,13 @@ console.log("sezzle all-tabs duplicate test passed");
   const m = checkMath({ ...out.rows[0], fileTax: 4.0 }, d); assert.equal(m.status, "Matched");
   assert.equal(parseSeeMath(XLSX.write((() => { const w = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(w, XLSX.utils.aoa_to_sheet([["Linked Transaction Number"], ["Woo Order#1"]]), "a"); return w; })(), { type: "array", bookType: "xlsx" })).rows.length, 0); }
 console.log("see the math tests passed");
+
+// shipping-tax rule: sales tax to enter = file tax - tax on shipping; review when the extra tax is not the shipping tax
+{ const mk = (tax: number) => { const d = doc("90718", [line("Item", 28.68), line("Shipping", 10.99)], tax); d.raw = { TxnTaxDetail: { TaxLine: [
+    { Amount: 2.36, TaxLineDetail: { TaxPercent: 6.25, NetAmountTaxable: 39.67 } }, { Amount: 0.2, TaxLineDetail: { TaxPercent: 0.5, NetAmountTaxable: 39.67 } }, { Amount: 0.6, TaxLineDetail: { TaxPercent: 1.5, NetAmountTaxable: 39.67 } }] } }; return d; };
+  const row = (amount: number, fileTax: number) => ({ order: "90718", type: "sale" as const, amount, fileTax, fileFreight: 0, txnId: "", customer: "", date: "", depositNo: "", receivedFrom: "" });
+  const ok = reconcile(row(42.95, 3.28) as any, mk(4.19));
+  assert.equal(ok.status, "Needs fix"); assert.equal(ok.plan.preview!.shippingTax, 0.91); assert.equal(ok.plan.preview!.salesTax, 2.37);
+  const bad = reconcile(row(43.17, 3.5) as any, mk(4.19));
+  assert.equal(bad.status, "Pending review"); assert.ok(/not explained by the shipping tax/.test(bad.blockers.join(" "))); }
+console.log("shipping tax rule tests passed");

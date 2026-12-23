@@ -3,7 +3,7 @@
 import * as XLSX from "xlsx";
 import type { QDoc } from "./qb";
 import type { Row, Settlement } from "./settlement";
-import type { Verdict } from "./recon";
+import { shippingTaxOf, type Verdict } from "./recon";
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const num = (v: unknown) => { const x = Number(String(v ?? "").replace(/[^0-9.\-]/g, "")); return Number.isFinite(x) ? r2(x) : NaN; };
@@ -70,6 +70,11 @@ export function checkMath(row: Row, q: QDoc | null): Verdict {
   if (q.inDeposit) v.notes.push("In deposit");
   if (row.reviewReason) { v.blockers.push(row.reviewReason); return v; }
   if (Math.abs(v.taxDiff) < 0.005) { v.status = "Matched"; v.taxDiff = 0; v.notes.push("The tax already equals the “See the math” amount."); return v; }
+  const ship = shippingTaxOf(q), sales = r2(target - ship);
+  if (ship > 0) {
+    v.notes.push(`Tax on shipping about ${ship.toFixed(2)}: the sales tax to enter in See the math is ${target.toFixed(2)} - ${ship.toFixed(2)} = ${sales.toFixed(2)}; with the shipping tax the total tax is ${target.toFixed(2)}.`);
+    if (sales < 0) { v.blockers.push(`The tax on shipping (${ship.toFixed(2)}) is larger than the tax to enter (${target.toFixed(2)}), so the sales tax would be negative. Review by hand.`); return v; }
+  }
   v.status = "Needs fix";
   v.issues.push({ field: "Sales tax", file: target.toFixed(2), qbo: tax.toFixed(2), diff: v.taxDiff, note: "Override the tax with the “See the math” amount.", auto: true });
   v.plan = { tax: { mode: "set", total: target }, preview: { taxFrom: tax, taxTo: target, totalFrom: total, totalTo: r2(total - tax + target) } };

@@ -10,7 +10,7 @@ const near = (a: number, b: number, t = TOL) => Math.abs(a - b) <= t + 1e-9;
 
 export type Issue = { field: string; file: string; qbo: string; diff: number; note: string; auto: boolean };
 export type TaxPlan = { mode: "set"; total: number } | { mode: "remove" };
-export type Plan = { tax?: TaxPlan; untaxShipping?: { itemId: string; name: string }; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number } };
+export type Plan = { tax?: TaxPlan; untaxShipping?: { itemId: string; name: string }; preview?: { taxFrom: number; taxTo: number; totalFrom: number; totalTo: number; salesTax?: number; shippingTax?: number } };
 export type Status = "Matched" | "Needs fix" | "Pending review" | "Not found";
 export type Scenario = "A" | "B" | "C" | "D" | "-";
 
@@ -45,6 +45,19 @@ function shippingToUntax(q: QDoc, fileTax: number): { itemId: string; name: stri
   if (q.raw?.TxnTaxDetail?.TaxReviewStatus === "AST_TAX_OVERRIDE") return undefined;
   const surplus = r2(q.tax - fileTax);
   return surplus > TOL && surplus <= ship.amount * 0.2 ? { itemId: ship.itemId, name: ship.name || "Shipping" } : undefined;
+}
+
+
+/** QuickBooks shows tax in two parts: the sales tax (the See the math box) and the "tax on shipping", which it adds on its own.
+ *  The file tax is the total of both. The tax on shipping is estimated as the shipping charge x the combined tax rate of the receipt
+ *  (the API does not return it as a figure). 0 when the receipt has no shipping line or no tax lines. */
+export function shippingTaxOf(q: QDoc): number {
+  const ship = q.lines.find((l) => l.kind === "item" && (l.itemId === "SHIPPING_ITEM_ID" || /ship|freight|deliver/i.test(l.name)));
+  const taxLines: any[] = q.raw?.TxnTaxDetail?.TaxLine || [];
+  if (!ship || ship.amount <= 0 || !taxLines.length) return 0;
+  const net = Math.max(...taxLines.map((t) => Number(t.TaxLineDetail?.NetAmountTaxable || 0)));
+  const rate = taxLines.filter((t) => Number(t.TaxLineDetail?.NetAmountTaxable || 0) === net).reduce((a, t) => a + Number(t.TaxLineDetail?.TaxPercent || 0), 0);
+  return r2(ship.amount * rate / 100);
 }
 
 export function reconcile(row: Row, q: QDoc | null): Verdict {
@@ -103,6 +116,17 @@ export function reconcile(row: Row, q: QDoc | null): Verdict {
       if (ship) { v.plan.untaxShipping = ship; note = `QuickBooks taxed shipping: make “${ship.name}” non-taxable so the tax becomes the file's tax.`; }
     }
     v.plan.preview = { taxFrom: q.tax, taxTo: v.scenario === "A" ? 0 : v.fileTax, totalFrom: q.total, totalTo: r2(pre + (v.scenario === "A" ? 0 : v.fileTax)) };
+    if (v.scenario === "B" || v.scenario === "D") {
+      // the team's rule: sales tax to enter = file tax (L) - tax on shipping; where tax on shipping equals the difference (N) that is L + N
+      const ship = shippingTaxOf(q), sales = r2(v.fileTax - ship);
+      v.plan.preview.shippingTax = ship; v.plan.preview.salesTax = sales;
+      if (ship > TOL) {
+        v.notes.push(`Tax on shipping about ${ship.toFixed(2)}: the sales tax to enter in See the math is ${v.fileTax.toFixed(2)} - ${ship.toFixed(2)} = ${sales.toFixed(2)}; with the shipping tax the total tax is ${v.fileTax.toFixed(2)}.`);
+        if (sales < -TOL) v.blockers.push(`The tax on shipping (${ship.toFixed(2)}) is larger than the file tax (${v.fileTax.toFixed(2)}), so the sales tax would be negative (${sales.toFixed(2)}). Review by hand.`);
+        else if (v.scenario === "B" && q.tax > v.fileTax + TOL && Math.abs(r2(q.tax - v.fileTax) - ship) > 0.05)
+          v.blockers.push(`QuickBooks holds ${r2(q.tax - v.fileTax).toFixed(2)} more tax than the file, but its tax on shipping is about ${ship.toFixed(2)}. The difference is not explained by the shipping tax, so review by hand.`);
+      }
+    }
     v.issues.push({ field: "Tax", file: v.fileTax.toFixed(2), qbo: q.tax.toFixed(2), diff: v.taxDiff, note, auto: true });
   }
 
