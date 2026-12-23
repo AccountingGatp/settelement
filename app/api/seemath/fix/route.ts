@@ -3,8 +3,9 @@
 // the requested tax, or the pre-tax amount moved, the receipt is put back as it was.
 import { handler } from "@/lib/route";
 import { parseRow } from "@/lib/run";
-import { assertWritable, findDoc, overrideTax, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, detachFromDeposit, putBack, type QDoc } from "@/lib/qb";
+import { assertWritable, findDoc, overrideTax, overrideSales, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, detachFromDeposit, putBack, type QDoc } from "@/lib/qb";
 import { checkMath } from "@/lib/seemath";
+import { shippingTaxOf } from "@/lib/recon";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -39,7 +40,9 @@ async function override(row: ReturnType<typeof parseRow>, before: ReturnType<typ
   let reason = "";
   const good = (d: QDoc) => { const v = checkMath(row, d); return v.status === "Matched" && Math.abs(r2(v.qboTotal - v.qboTax) - pre) < 0.005; };
   // Tax-only methods, in order. Each one is checked by re-reading; a failed one is undone before the next is tried.
+  const ship = shippingTaxOf(doc), sales = r2(target - ship);
   const steps: { name: string; run: () => Promise<unknown> }[] = [
+    ...(ship > 0 && sales >= 0 ? [{ name: "sales tax + tax on shipping", run: () => overrideSales(row.type, doc.id, target) }] : []),
     { name: "tax override", run: () => overrideTax(row.type, doc.id, target) },
     { name: "total tax", run: () => setTotalTax(row.type, doc.id, target, true) },
     { name: "total tax, shipping on top", run: () => setTotalTaxAdaptive(row.type, doc.id, target) },

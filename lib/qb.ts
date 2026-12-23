@@ -339,6 +339,47 @@ export async function overrideTax(kind: Kind, id: string, target: number): Promi
   return cur;
 }
 
+
+/** Receipts whose shipping is taxed: the QuickBooks screen shows "sales tax" (the box under See the math) plus "tax on shipping", which it adds itself.
+ *  The file tax is the total of both. So only the item tax lines are written, spread over the sales tax (file tax - tax on shipping), and the
+ *  shipping tax lines are left at what QuickBooks calculates (override 0). The total tax stays the file tax. Pure: easy to test. */
+export function retargetSales(td: any, fileTax: number, shippingAmount: number): { td: any; sales: number; shipping: number } {
+  const t = JSON.parse(JSON.stringify(td || {}));
+  const lines: any[] = Array.isArray(t.TaxLine) ? t.TaxLine : [];
+  if (!lines.length) throw new Error("This receipt has no tax line to override. Enter the tax by hand.");
+  const net = (l: any) => Number(l.TaxLineDetail?.NetAmountTaxable ?? NaN);
+  const calcOf = (l: any) => typeof l.TaxLineDetail?.TaxPercent === "number" && !Number.isNaN(net(l)) ? round2(net(l) * l.TaxLineDetail.TaxPercent / 100) : Number(l.Amount || 0);
+  const isShip = (l: any) => Math.abs(net(l) - shippingAmount) < 0.005 && net(l) < Math.max(...lines.map(net));
+  const ship = lines.filter(isShip), items = lines.filter((l) => !isShip(l));
+  if (!ship.length || !items.length) throw new Error("Could not tell the item tax lines from the shipping tax lines on this receipt.");
+  const shipping = round2(ship.reduce((a, l) => a + calcOf(l), 0));
+  const sales = round2(fileTax - shipping);
+  if (sales < 0) throw new Error("Sales tax would be negative.");
+  ship.forEach((l) => { l.Amount = calcOf(l); l.TaxLineDetail = { ...l.TaxLineDetail, OverrideDeltaAmount: 0 }; });
+  const calc = items.map(calcOf), sum = calc.reduce((a, c) => a + c, 0);
+  let left = sales;
+  items.forEach((l, i) => {
+    const n = i === items.length - 1 ? left : round2(sum > 0 ? (calc[i] / sum) * sales : sales / items.length);
+    left = round2(left - n);
+    l.Amount = n;
+    l.TaxLineDetail = { ...l.TaxLineDetail, OverrideDeltaAmount: round2(n - calc[i]) };
+  });
+  t.TotalTax = round2(fileTax);
+  return { td: t, sales, shipping };
+}
+
+export async function overrideSales(kind: Kind, id: string, fileTax: number): Promise<QDoc> {
+  assertWritable();
+  let cur = await reread(kind, id);
+  const shipLine = (cur.raw.Line || []).find((l: any) => l.DetailType === "SalesItemLineDetail" && l.SalesItemLineDetail?.ItemRef?.value === "SHIPPING_ITEM_ID");
+  if (!shipLine) throw new Error("No shipping line found on this receipt.");
+  const lines = (cur.raw.Line || []).filter((l: any) => l.DetailType !== "SubTotalLineDetail");
+  const { td } = retargetSales(cur.raw.TxnTaxDetail, fileTax, Number(shipLine.Amount));
+  await api(PATH[kind], { Id: id, SyncToken: cur.syncToken, sparse: true, Line: lines, ShippingTaxIncludedInTotalTax: true, TxnTaxDetail: td });
+  await recalc(kind, id, true);
+  return reread(kind, id);
+}
+
 // ---------------------------------------------------------------- receipts that sit on a bank deposit
 // QuickBooks refuses to change a receipt that is on a deposit ("you must edit the deposit it appears on and remove it first").
 // So the receipt is taken off its deposit, fixed, and put back on the same deposit, with every stage checked by re-reading.

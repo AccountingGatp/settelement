@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import ExcelJS from "exceljs";
 import { reconcile, scenarioOf } from "../lib/recon";
+import { retargetSales } from "../lib/qb";
 import { explainFailure, detectPrefix, retargetTax } from "../lib/qb";
 import type { QDoc, QLine } from "../lib/qb";
 import type { Row } from "../lib/settlement";
@@ -174,3 +175,15 @@ console.log("see the math tests passed");
   const bad = reconcile(row(43.17, 3.5) as any, mk(4.19));
   assert.equal(bad.status, "Pending review"); assert.ok(/not explained by the shipping tax/.test(bad.blockers.join(" "))); }
 console.log("shipping tax rule tests passed");
+
+// shipping-tax write form (order 90244): items lines -> sales tax, shipping lines untouched, total tax = file tax
+{
+  const L = (amt: number, rate: number, net: number, id: string) => ({ Amount: amt, DetailType: "TaxLineDetail", TaxLineDetail: { TaxRateRef: { value: id }, PercentBased: true, TaxPercent: rate, NetAmountTaxable: net } });
+  const td = { TotalTax: 10.35, TaxLine: [L(7.16, 6.25, 103.48, "a"), L(1.14, 1, 103.48, "b"), L(1.14, 1, 103.48, "c"), L(0.69, 6.25, 10.99, "d"), L(0.11, 1, 10.99, "e"), L(0.11, 1, 10.99, "f")] };
+  const r = retargetSales(td, 9.44, 10.99);
+  const sum = (a: any[]) => Math.round(a.reduce((x, l) => x + l.Amount, 0) * 100) / 100;
+  if (r.sales !== 8.53 || r.shipping !== 0.91) throw new Error("retargetSales split " + r.sales + "/" + r.shipping);
+  if (sum(r.td.TaxLine.slice(0, 3)) !== 8.53 || sum(r.td.TaxLine.slice(3)) !== 0.91 || r.td.TotalTax !== 9.44) throw new Error("retargetSales lines");
+  if (r.td.TaxLine.slice(3).some((l: any) => l.TaxLineDetail.OverrideDeltaAmount !== 0)) throw new Error("shipping lines must not be overridden");
+  console.log("shipping-tax write form ok");
+}

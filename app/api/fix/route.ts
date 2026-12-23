@@ -2,7 +2,7 @@
 // the receipt is saved, re-read from QuickBooks and compared with the file again. If it does not match, the receipt is put back.
 import { handler } from "@/lib/route";
 import { checkRow, parseRow } from "@/lib/run";
-import { applyFix, assertWritable, overrideTax, recalc, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, detachFromDeposit, putBack, type FixPlan } from "@/lib/qb";
+import { applyFix, assertWritable, overrideTax, overrideSales, recalc, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, detachFromDeposit, putBack, type FixPlan } from "@/lib/qb";
 import { reconcile, verified } from "@/lib/recon";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -42,7 +42,7 @@ async function fixReceipt(row: ReturnType<typeof parseRow>, before: Awaited<Retu
   const taxToEnter = target.mode === "set" ? target.total : undefined;
   // Ways to reach the file's tax, in order. The first one that verifies wins; a failed one is undone before the next is tried.
   //  remove: all lines non-taxable.  untax: the shipping line non-taxable.  override: the exact amount, as the "See the math" screen stores it.
-  type Step = { name: string; plan?: FixPlan; override?: boolean; direct?: "whole" | "adaptive" };
+  type Step = { name: string; plan?: FixPlan; override?: boolean; direct?: "whole" | "adaptive" | "sales" };
   const attempts: Step[] = [];
   if (target.mode === "remove") attempts.push({ name: "remove tax", plan: { tax: target } });
   else {
@@ -50,6 +50,10 @@ async function fixReceipt(row: ReturnType<typeof parseRow>, before: Awaited<Retu
     if (process.env.TAX_OVERRIDE_API !== "no") {
       // plain total tax first (includes shipping tax), then total tax with shipping tax added on top by QuickBooks, then the per-line override
       // the per-line override (calculated tax + a stated difference) is the exact method; the plain total-tax saves are fallbacks
+      // QuickBooks's screen shows the tax in two parts: the sales tax (box under See the math) and the tax on shipping, which it adds itself.
+      // A receipt whose shipping is taxed gets the sales-tax part saved first (file tax - tax on shipping, with the shipping tax added on top).
+      const pv = before.plan.preview;
+      if (pv && pv.shippingTax && pv.shippingTax > 0 && pv.salesTax !== undefined && pv.salesTax >= 0) attempts.push({ name: "sales tax + tax on shipping", direct: "sales" });
       if (before.scenario !== "D") attempts.push({ name: "tax override", override: true });
       attempts.push({ name: "total tax", direct: "whole" }, { name: "total tax, shipping on top", direct: "adaptive" });
     }
@@ -64,7 +68,7 @@ async function fixReceipt(row: ReturnType<typeof parseRow>, before: Awaited<Retu
   for (const step of attempts) {
     cur = await reread(row.type, doc.id); // fresh version number before every try
     try {
-      if (step.direct) { const t = target.mode === "set" ? target.total : 0; if (step.direct === "whole") await setTotalTax(row.type, doc.id, t, true); else await setTotalTaxAdaptive(row.type, doc.id, t); wrote = true; }
+      if (step.direct) { const t = target.mode === "set" ? target.total : 0; if (step.direct === "sales") await overrideSales(row.type, doc.id, target.mode === "set" ? target.total : 0); else if (step.direct === "whole") await setTotalTax(row.type, doc.id, t, true); else await setTotalTaxAdaptive(row.type, doc.id, t); wrote = true; }
       else if (step.override) { await overrideTax(row.type, doc.id, target.mode === "set" ? target.total : 0); wrote = true; }
       else { await applyFix(cur, step.plan!); wrote = true; await recalc(row.type, doc.id, step.plan?.tax?.mode === "set"); }
     }
