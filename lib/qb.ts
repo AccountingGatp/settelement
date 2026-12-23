@@ -380,6 +380,25 @@ export async function overrideSales(kind: Kind, id: string, fileTax: number): Pr
   return reread(kind, id);
 }
 
+
+/** Strict check for receipts whose shipping is taxed: the item tax lines must add to (file tax - shipping tax lines) and the shipping tax lines
+ *  must be what QuickBooks calculates. Returns "" when fine, otherwise what is wrong. Receipts without shipping tax lines pass. */
+export function splitProblem(q: QDoc, fileTax: number): string {
+  const lines: any[] = q.raw?.TxnTaxDetail?.TaxLine || [];
+  const ship = (q.raw?.Line || []).find((l: any) => l.DetailType === "SalesItemLineDetail" && l.SalesItemLineDetail?.ItemRef?.value === "SHIPPING_ITEM_ID");
+  if (!ship || !lines.length) return "";
+  const net = (l: any) => Number(l.TaxLineDetail?.NetAmountTaxable ?? NaN);
+  const top = Math.max(...lines.map(net));
+  const sl = lines.filter((l) => Math.abs(net(l) - Number(ship.Amount)) < 0.005 && net(l) < top);
+  if (!sl.length) return "";
+  const il = lines.filter((l) => !sl.includes(l));
+  const sum = (a: any[]) => round2(a.reduce((x, l) => x + Number(l.Amount || 0), 0));
+  const calc = round2(sl.reduce((x, l) => x + round2(net(l) * Number(l.TaxLineDetail?.TaxPercent || 0) / 100), 0));
+  if (Math.abs(sum(sl) - calc) > 0.005) return `the shipping tax lines add to ${sum(sl).toFixed(2)}, QuickBooks calculates ${calc.toFixed(2)}`;
+  if (Math.abs(sum(il) + sum(sl) - fileTax) > 0.005) return `item tax ${sum(il).toFixed(2)} + shipping tax ${sum(sl).toFixed(2)} is not the file tax ${fileTax.toFixed(2)}`;
+  return "";
+}
+
 // ---------------------------------------------------------------- receipts that sit on a bank deposit
 // QuickBooks refuses to change a receipt that is on a deposit ("you must edit the deposit it appears on and remove it first").
 // So the receipt is taken off its deposit, fixed, and put back on the same deposit, with every stage checked by re-reading.

@@ -2,7 +2,7 @@
 // the receipt is saved, re-read from QuickBooks and compared with the file again. If it does not match, the receipt is put back.
 import { handler } from "@/lib/route";
 import { checkRow, parseRow } from "@/lib/run";
-import { applyFix, assertWritable, overrideTax, overrideSales, recalc, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, detachFromDeposit, putBack, type FixPlan } from "@/lib/qb";
+import { applyFix, assertWritable, overrideTax, overrideSales, splitProblem, recalc, setTotalTax, setTotalTaxAdaptive, reread, restore, explainFailure, qbLink, detachFromDeposit, putBack, type FixPlan } from "@/lib/qb";
 import { reconcile, verified } from "@/lib/recon";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -76,8 +76,10 @@ async function fixReceipt(row: ReturnType<typeof parseRow>, before: Awaited<Retu
     const again = await reread(row.type, doc.id);
     const after = reconcile(row, again);
     // (The later "has QuickBooks changed it back?" re-reads are done by the page in separate short requests, so this request stays well inside its time limit.)
-    if (verified(after)) return { before, after, verified: true, applied: true, link, message: "Saved and verified: QuickBooks tax and total now match the file." };
-    lastReason = explainFailure(null, { taxStillWrong: Math.abs(after.taxDiff) > 0.01, totalStillWrong: Math.abs(after.totalDiff) > 0.005 });
+    const split = target.mode === "set" ? splitProblem(again, after.fileTax) : "";
+    if (verified(after) && split) { lastReason = `Tax split is wrong: ${split}.`; tried.push(`${step.name}: totals matched but ${split}`); }
+    else if (verified(after)) return { before, after, verified: true, applied: true, link, message: "Saved and verified: QuickBooks tax and total now match the file." };
+    if (!split) lastReason = explainFailure(null, { taxStillWrong: Math.abs(after.taxDiff) > 0.01, totalStillWrong: Math.abs(after.totalDiff) > 0.005 });
     tried.push(`${step.name}: QuickBooks showed tax ${again.tax.toFixed(2)}, total ${again.total.toFixed(2)} (needed ${after.fileTax.toFixed(2)} and ${after.settle.toFixed(2)}); its own tax lines add to ${again.taxLinesSum.toFixed(2)}, lines plus tax = ${again.screenTotal.toFixed(2)}`);
     try { // put the receipt back and check that it really is back
       cur = await restore(row.type, doc.id, original);
