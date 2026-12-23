@@ -13,6 +13,9 @@ export const GET = handler(async (req: Request) => {
   const r = d.raw;
   return {
     docNumber: d.docNumber, total: r.TotalAmt, applyTaxAfterDiscount: r.ApplyTaxAfterDiscount, globalTaxCalculation: r.GlobalTaxCalculation,
+    shippingTaxIncludedInTotalTax: r.ShippingTaxIncludedInTotalTax, syncToken: r.SyncToken, lastUpdated: r.MetaData?.LastUpdatedTime,
+    topLevelFieldsPresent: Object.keys(r).filter((k) => !/Addr|Email|Customer|Phone|Memo/i.test(k)),
+    extra: Object.fromEntries(Object.entries(r).filter(([k, v]) => !/Addr|Email|Customer|Phone|Memo|Line|TxnTaxDetail|Ref$|MetaData/i.test(k) && (typeof v !== "object" || v === null))),
     txnTaxDetail: r.TxnTaxDetail,
     lines: (r.Line || []).map((l: any) => ({ detailType: l.DetailType, amount: l.Amount, item: l.SalesItemLineDetail?.ItemRef, taxCode: l.SalesItemLineDetail?.TaxCodeRef || l.DiscountLineDetail?.TaxCodeRef, discount: l.DiscountLineDetail ? { percentBased: l.DiscountLineDetail.PercentBased, percent: l.DiscountLineDetail.DiscountPercent } : undefined })),
   };
